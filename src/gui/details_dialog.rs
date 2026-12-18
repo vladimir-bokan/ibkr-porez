@@ -29,6 +29,7 @@ const HANDLED: &[&str] = &[
     "period_start",
     "period_end",
     "entry_count",
+    "warnings",
 ];
 
 pub struct DetailsDialog {
@@ -87,6 +88,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
                         .auto_shrink([false, false])
                         .max_height(ui.available_height() - 44.0)
                         .show(ui, |ui| {
+                            warnings_callout(ui, &decl);
                             tax_card(ui, &decl);
                             ui.add_space(10.0);
                             files_card(ui, &decl, &mut open_path);
@@ -341,6 +343,34 @@ fn files_card(ui: &mut egui::Ui, decl: &Declaration, open_path: &mut Option<Stri
             row(ui, name, path);
         }
     });
+}
+
+/// Sales the FIFO engine could not match to a purchase: their cost basis is 0,
+/// so the declared gain is overstated until the history is fixed.
+fn warnings_callout(ui: &mut egui::Ui, decl: &Declaration) {
+    let Some(warnings) = decl
+        .metadata
+        .get("warnings")
+        .and_then(serde_json::Value::as_array)
+        .filter(|w| !w.is_empty())
+    else {
+        return;
+    };
+    styles::callout(ui, styles::RED, |ui| {
+        ui.label(
+            RichText::new("Some sales have no matching purchase (cost basis = 0)")
+                .color(styles::RED)
+                .strong(),
+        );
+        for w in warnings.iter().filter_map(serde_json::Value::as_str) {
+            ui.label(format!("• {w}"));
+        }
+        ui.label(
+            "These entries overstate your gain. Import the full purchase history \
+             (and check for renamed tickers) before filing.",
+        );
+    });
+    ui.add_space(10.0);
 }
 
 /// Everything in metadata the cards above did not already show.
