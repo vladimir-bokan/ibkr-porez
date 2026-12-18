@@ -1,0 +1,166 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Ubuntu:wght@300;400;500;700&display=swap">
+  <style>
+    body { margin: 0; }
+    a { color: #55c7ba; text-decoration: none; }
+    a:hover { color: #85cb94; }
+    .app {
+      font-family: Ubuntu, "Ubuntu Light", system-ui, sans-serif;
+      font-size: 13px; line-height: 1.35; color: #e6e8ea; background: #101316;
+      -webkit-font-smoothing: antialiased;
+    }
+    .num { font-family: "Hack", ui-monospace, "DejaVu Sans Mono", monospace; font-variant-numeric: tabular-nums; }
+    .eyebrow { font-size: 10px; letter-spacing: 0.09em; text-transform: uppercase; color: #6f757d; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 30px; padding: 0 12px; border-radius: 5px;
+      border: 1px solid #3f444b; background: #22262a;
+      color: #e6e8ea; font-size: 13px; font-family: inherit; cursor: pointer;
+    }
+    .btn-primary { background: #256a63; border-color: #55c7ba; color: #eafbf8; }
+    .btn-sm { height: 26px; padding: 0 9px; font-size: 12px; }
+    .lbl { font-size: 12px; color: #9a9fa6; }
+    .inp {
+      height: 28px; border-radius: 5px; border: 1px solid #3f444b; background: #101316;
+      color: #e6e8ea; font-size: 13px; font-family: "Hack", ui-monospace, monospace;
+      display: flex; align-items: center; padding: 0 9px; min-width: 0;
+    }
+    .inp[data-bad="1"] { border-color: #7a3a36; background: #16100f; }
+    .err { font-size: 11px; color: #e97871; }
+    .fld { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  </style>
+</helmet>
+
+<div class="app" style="width: 1100px; height: 700px; position: relative; overflow: hidden;">
+
+  <!-- dimmed main window behind the modal -->
+  <div style="position: absolute; inset: 0; background: #101316;">
+    <div style="height: 52px; display: flex; align-items: center; gap: 9px; padding: 0 16px; background: #191c20; border-bottom: 1px solid #2e3238; opacity: 0.35;">
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+        <rect x="1.5" y="1.5" width="15" height="15" rx="4" stroke="#55c7ba" stroke-width="1.4"></rect>
+        <path d="M5.5 11.5L8 7.5l2 2.6L12.5 6" stroke="#55c7ba" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path>
+      </svg>
+      <span style="font-size: 14px; font-weight: 500;">IBKR Porez</span>
+    </div>
+  </div>
+  <div style="position: absolute; inset: 0; background: rgba(8, 10, 12, 0.72);"></div>
+
+  <!-- ── modal ──────────────────────────────────────────── -->
+  <div style="position: absolute; left: 190px; top: 34px; width: 720px; height: 632px; background: #16191d; border: 1px solid #3f444b; border-radius: 10px; display: flex; flex-direction: column; overflow: hidden;">
+
+    <div style="flex: none; height: 50px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-bottom: 1px solid #2e3238; background: #191c20;">
+      <span style="font-size: 15px; font-weight: 500;">Configuration</span>
+      <span style="flex-grow: 1;"></span>
+      <span class="num" style="font-size: 11px; color: #6f757d;">v1.9.0</span>
+    </div>
+
+    <div style="flex-grow: 1; min-height: 0; overflow: hidden; padding: 18px 20px; display: flex; flex-direction: column; gap: 20px;">
+
+      <!-- taxpayer -->
+      <div style="display: flex; flex-direction: column; gap: 10px;">
+        <span class="eyebrow">Taxpayer</span>
+        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px;">
+          <div class="fld">
+            <span class="lbl">Personal ID (JMBG)</span>
+            <span class="inp" data-bad="1">0101990710123</span>
+            <span class="err">must be exactly 13 digits</span>
+          </div>
+          <div class="fld">
+            <span class="lbl">Full name</span>
+            <span class="inp" style="font-family: Ubuntu, sans-serif;">Petar Petrovi&#263;</span>
+          </div>
+          <div class="fld" style="grid-column: span 2;">
+            <span class="lbl">Address</span>
+            <span class="inp" style="font-family: Ubuntu, sans-serif;">Bulevar kralja Aleksandra 73, Beograd</span>
+          </div>
+          <div class="fld">
+            <span class="lbl">City code</span>
+            <span class="inp" style="width: 90px;">223</span>
+          </div>
+          <div class="fld">
+            <span class="lbl">Phone</span>
+            <span class="inp">0631234567</span>
+          </div>
+          <div class="fld" style="grid-column: span 2;">
+            <span class="lbl">Email</span>
+            <span class="inp" style="font-family: Ubuntu, sans-serif;">petar@example.rs</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- ibkr -->
+      <div style="display: flex; flex-direction: column; gap: 10px;">
+        <div style="display: flex; align-items: baseline; gap: 10px;">
+          <span class="eyebrow">IBKR Flex</span>
+          <a href="#" style="font-size: 12px;">Where to find these &rarr;</a>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 200px; gap: 10px 16px;">
+          <div class="fld">
+            <span class="lbl">Flex token</span>
+            <span class="inp">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;4417</span>
+          </div>
+          <div class="fld">
+            <span class="lbl">Query ID</span>
+            <span class="inp">1184023</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- folders -->
+      <div style="display: flex; flex-direction: column; gap: 10px;">
+        <span class="eyebrow">Folders</span>
+        <div style="display: flex; flex-direction: column; gap: 10px;">
+          <div class="fld">
+            <span class="lbl">Data directory</span>
+            <div style="display: flex; gap: 6px; align-items: center;">
+              <span class="inp" style="flex-grow: 1; font-size: 12px;">~/.local/share/ibkr-porez</span>
+              <button class="btn btn-sm" type="button">Browse</button>
+              <button class="btn btn-sm" type="button">Open</button>
+            </div>
+          </div>
+          <div class="fld">
+            <span class="lbl">Output folder for generated XML</span>
+            <div style="display: flex; gap: 6px; align-items: center;">
+              <span class="inp" style="flex-grow: 1; font-size: 12px;">~/Documents/Poreske prijave</span>
+              <button class="btn btn-sm" type="button">Browse</button>
+              <button class="btn btn-sm" type="button">Open</button>
+            </div>
+          </div>
+          <div class="fld">
+            <span class="lbl">Config &amp; logs</span>
+            <div style="display: flex; gap: 6px; align-items: center;">
+              <span class="inp" style="flex-grow: 1; font-size: 12px; color: #9a9fa6; border-style: dashed;">~/.config/ibkr-porez</span>
+              <button class="btn btn-sm" type="button">Open</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <div style="flex: none; height: 56px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-top: 1px solid #2e3238; background: #191c20;">
+      <span class="err" style="display: inline-flex; align-items: center; gap: 6px;">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <circle cx="7" cy="7" r="5.4" stroke="#e97871" stroke-width="1.3"></circle>
+          <path d="M7 4.2v3.4M7 9.6v.1" stroke="#e97871" stroke-width="1.4" stroke-linecap="round"></path>
+        </svg>
+        1 field needs fixing before syncing
+      </span>
+      <div style="flex-grow: 1;"></div>
+      <button class="btn" type="button">Cancel</button>
+      <button class="btn btn-primary" type="button">Save</button>
+    </div>
+
+  </div>
+</div>
+</x-dc>
+</body>
+</html>

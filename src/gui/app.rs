@@ -9,9 +9,12 @@ use crate::holidays::HolidayCalendar;
 use crate::list::{ListOptions, list_declarations};
 use crate::models::{Declaration, DeclarationStatus, UserConfig};
 use crate::storage::Storage;
+use chrono::NaiveDate;
 use eframe::egui;
+use rust_decimal::Decimal;
 
 use super::assessment_dialog::AssessmentDialog;
+use super::backfill_dialog::BackfillDialog;
 use super::carryforward_dialog::CarryforwardDialog;
 use super::config_dialog::ConfigDialog;
 use super::details_dialog::DetailsDialog;
@@ -102,6 +105,63 @@ impl SortColumn {
     }
 }
 
+/// Portfolio-wide totals behind the summary cards. Computed from *all*
+/// declarations, not the filtered table, so switching filters never moves
+/// the numbers.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct Summary {
+    /// Declarations on disk, regardless of status or filter.
+    pub total: usize,
+    pub due_total: Decimal,
+    pub due_count: usize,
+    pub draft_count: usize,
+    /// Nearest filing deadline still open, with the form it belongs to.
+    pub next_due: Option<(NaiveDate, &'static str)>,
+    pub year: i32,
+    pub paid_total: Decimal,
+    pub paid_count: usize,
+}
+
+impl Summary {
+    #[must_use]
+    pub fn compute(
+        declarations: &[Declaration],
+        holidays: &HolidayCalendar,
+        today: NaiveDate,
+    ) -> Self {
+        let mut s = Self {
+            total: declarations.len(),
+            year: today.year(),
+            ..Self::default()
+        };
+
+        for decl in declarations {
+            let tax = decl.tax_rsd().unwrap_or(Decimal::ZERO);
+            match decl.status {
+                DeclarationStatus::Draft => s.draft_count += 1,
+                DeclarationStatus::Submitted | DeclarationStatus::Pending => {
+                    s.due_total += tax;
+                    s.due_count += 1;
+                }
+                DeclarationStatus::Finalized => {
+                    if decl.paid_at.is_some_and(|p| p.year() == s.year) {
+                        s.paid_total += tax;
+                        s.paid_count += 1;
+                    }
+                }
+            }
+
+            if decl.status != DeclarationStatus::Finalized {
+                let due = crate::due_date::next_working_day(decl.period_end, holidays);
+                if s.next_due.is_none_or(|(d, _)| due < d) {
+                    s.next_due = Some((due, decl.display_type()));
+                }
+            }
+        }
+        s
+    }
+}
+
 pub enum BackgroundResult {
     SyncDone(Result<crate::sync::SyncResult, String>),
     ImportDone(Result<crate::import::ImportResult, String>),
@@ -109,6 +169,10 @@ pub enum BackgroundResult {
         id: String,
         result: Result<String, String>,
     },
+    /// Declarations built from already-stored transactions. Kept apart from
+    /// `SyncDone` so it never records a successful IBKR sync.
+    GenerateDone(Result<crate::sync::SyncResult, String>),
+    BackfillDone(Result<crate::sync::BackfillResult, String>),
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -153,9 +217,15 @@ pub struct App {
     pub details_dialog: Option<DetailsDialog>,
     pub assessment_dialog: Option<AssessmentDialog>,
     pub carryforward_dialog: Option<CarryforwardDialog>,
+    pub backfill_dialog: Option<BackfillDialog>,
     pub error_dialog: Option<String>,
     pub show_import_hint: bool,
     pub confirm_discard_config: bool,
+
+    pub summary: Summary,
+    pub last_transaction_date: Option<NaiveDate>,
+    pub holidays: HolidayCalendar,
+    theme_applied: bool,
 }
 
 impl Default for App {
@@ -171,8 +241,15 @@ impl App {
         let storage = Storage::with_config(&config);
         let declarations = load_filtered(&storage, FilterScope::Active);
 
-        let warning_banner = check_holiday_warning(&config);
-        let show_import_hint = storage.get_last_transaction_date().is_none();
+        let holidays = load_holidays(&config);
+        let summary = Summary::compute(
+            &load_filtered(&storage, FilterScope::All),
+            &holidays,
+            chrono::Local::now().date_naive(),
+        );
+        let warning_banner = check_holiday_warning(&holidays);
+        let last_transaction_date = storage.get_last_transaction_date();
+        let show_import_hint = last_transaction_date.is_none();
 
         let last_sync_success = storage.get_last_sync_success();
         let last_sync_issue = storage.get_last_sync_issue();
@@ -213,9 +290,14 @@ impl App {
             details_dialog: None,
             assessment_dialog: None,
             carryforward_dialog: None,
+            backfill_dialog: None,
             error_dialog: None,
             show_import_hint,
             confirm_discard_config: false,
+            summary,
+            last_transaction_date,
+            holidays,
+            theme_applied: false,
         }
     }
 
@@ -230,11 +312,18 @@ impl App {
     pub fn refresh_declarations(&mut self) {
         self.reload_config();
         self.reload_storage();
+        self.holidays = load_holidays(&self.config);
+        self.summary = Summary::compute(
+            &load_filtered(&self.storage, FilterScope::All),
+            &self.holidays,
+            chrono::Local::now().date_naive(),
+        );
         self.declarations = load_filtered(&self.storage, self.filter);
         self.sort_declarations();
         self.selected
             .retain(|id| self.declarations.iter().any(|d| &d.declaration_id == id));
-        self.show_import_hint = self.storage.get_last_transaction_date().is_none();
+        self.last_transaction_date = self.storage.get_last_transaction_date();
+        self.show_import_hint = self.last_transaction_date.is_none();
     }
 
     pub fn sort_declarations(&mut self) {
@@ -245,7 +334,10 @@ impl App {
                 SortColumn::Id => a.declaration_id.cmp(&b.declaration_id),
                 SortColumn::Type => a.display_type().cmp(b.display_type()),
                 SortColumn::Period => a.period_start.cmp(&b.period_start),
-                SortColumn::Tax => a.display_tax().cmp(&b.display_tax()),
+                SortColumn::Tax => a
+                    .tax_rsd()
+                    .unwrap_or(Decimal::ZERO)
+                    .cmp(&b.tax_rsd().unwrap_or(Decimal::ZERO)),
                 SortColumn::Status => a.status.to_string().cmp(&b.status.to_string()),
                 SortColumn::Created => a.created_at.cmp(&b.created_at),
             };
@@ -387,12 +479,13 @@ impl App {
             return;
         }
 
+        self.holidays = load_holidays(&self.config);
         if self
             .warning_banner
             .as_deref()
             .is_some_and(|b| b.starts_with("Not configured"))
         {
-            self.warning_banner = check_holiday_warning(&self.config);
+            self.warning_banner = check_holiday_warning(&self.holidays);
         }
 
         self.bg_busy = true;
@@ -420,6 +513,80 @@ impl App {
             let result = crate::sync::run_sync(&storage, &nbs, &config, &holidays, &opts, &ibkr)
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(BackgroundResult::SyncDone(result));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Builds declarations from transactions already on disk — the offline
+    /// counterpart of `start_sync`, for data that came in via CSV import.
+    pub fn start_generate(&mut self) {
+        if self.bg_busy {
+            return;
+        }
+        self.reload_config();
+
+        let issues = app_config::validate_taxpayer(&self.config);
+        if !issues.is_empty() {
+            self.set_error(app_config::format_config_issues(&issues));
+            return;
+        }
+
+        self.bg_busy = true;
+        self.status_message = None;
+        self.progress_text = Some("Generating declarations\u{2026}".into());
+        let config = self.config.clone();
+        let (tx, rx) = mpsc::channel();
+        self.bg_receiver = Some(rx);
+        let ctx = self.ctx.clone();
+
+        std::thread::spawn(move || {
+            let storage = Storage::with_config(&config);
+            let mut holidays = crate::holidays::HolidayCalendar::load_embedded();
+            holidays.merge_file(&app_config::get_effective_data_dir_path(&config));
+            let nbs = crate::nbs::NBSClient::new(&storage, &holidays);
+            let opts = crate::sync::SyncOptions::default();
+            let result =
+                crate::sync::generate_from_stored(&storage, &nbs, &config, &holidays, &opts)
+                    .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(BackgroundResult::GenerateDone(result));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Generates every past period at once. Long-running: one report pass
+    /// per half-year plus one per dividend date.
+    pub fn start_backfill(&mut self, force: bool) {
+        if self.bg_busy {
+            return;
+        }
+        self.reload_config();
+
+        let issues = app_config::validate_taxpayer(&self.config);
+        if !issues.is_empty() {
+            self.set_error(app_config::format_config_issues(&issues));
+            return;
+        }
+
+        self.bg_busy = true;
+        self.status_message = None;
+        self.progress_text = Some("Backfilling past periods\u{2026}".into());
+        let config = self.config.clone();
+        let (tx, rx) = mpsc::channel();
+        self.bg_receiver = Some(rx);
+        let ctx = self.ctx.clone();
+
+        std::thread::spawn(move || {
+            let storage = Storage::with_config(&config);
+            let mut holidays = crate::holidays::HolidayCalendar::load_embedded();
+            holidays.merge_file(&app_config::get_effective_data_dir_path(&config));
+            let nbs = crate::nbs::NBSClient::new(&storage, &holidays);
+            let opts = crate::sync::SyncOptions {
+                force,
+                ..Default::default()
+            };
+            let result = crate::sync::backfill(&storage, &nbs, &config, &holidays, &opts, None)
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(BackgroundResult::BackfillDone(result));
             ctx.request_repaint();
         });
     }
@@ -510,6 +677,20 @@ impl App {
                     self.import_dialog = None;
                     self.refresh_declarations();
                 }
+                Ok(BackgroundResult::GenerateDone(result)) => {
+                    self.bg_busy = false;
+                    self.bg_receiver = None;
+                    self.progress_text = None;
+                    self.handle_generate_done(result);
+                    self.refresh_declarations();
+                }
+                Ok(BackgroundResult::BackfillDone(result)) => {
+                    self.bg_busy = false;
+                    self.bg_receiver = None;
+                    self.progress_text = None;
+                    self.handle_backfill_done(result);
+                    self.refresh_declarations();
+                }
                 Ok(BackgroundResult::ExportDone { .. }) | Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.bg_busy = false;
@@ -544,6 +725,73 @@ impl App {
         }
     }
 
+    fn handle_backfill_done(&mut self, result: Result<crate::sync::BackfillResult, String>) {
+        match result {
+            Ok(r) => {
+                let created = r.created_count();
+                if created > 0 {
+                    let count_u32 = u32::try_from(created).unwrap_or(u32::MAX);
+                    let _ = self.storage.add_pending_new_declarations(count_u32);
+                    self.pending_new_declarations = self.storage.get_pending_new_declarations();
+                }
+
+                let errors = r.errors();
+                let msg = if errors.is_empty() {
+                    format!("Backfill complete: {created} declaration(s) created.")
+                } else {
+                    // Name the periods rather than a bare count — each one is
+                    // a filing the user now has to chase by hand.
+                    let detail: Vec<String> = errors
+                        .iter()
+                        .take(3)
+                        .map(|p| format!("{}: {}", p.label, p.error.as_deref().unwrap_or("failed")))
+                        .collect();
+                    let more = errors.len().saturating_sub(3);
+                    let tail = if more > 0 {
+                        format!(" (+{more} more)")
+                    } else {
+                        String::new()
+                    };
+                    format!(
+                        "Backfill created {created} declaration(s); {} period(s) failed \u{2014} {}{tail}",
+                        errors.len(),
+                        detail.join("; ")
+                    )
+                };
+                let kind = if errors.is_empty() {
+                    styles::MessageKind::Success
+                } else {
+                    styles::MessageKind::Warning
+                };
+                self.status_message = Some((msg, kind));
+            }
+            Err(e) => self.set_error(e),
+        }
+    }
+
+    /// Unlike a sync this touched no remote service, so it records neither
+    /// success nor failure against the sync schedule.
+    fn handle_generate_done(&mut self, result: Result<crate::sync::SyncResult, String>) {
+        match result {
+            Ok(r) => {
+                let count = r.created_declarations.len();
+                let msg = if count == 0 {
+                    format!(
+                        "No new declarations \u{2014} nothing became due in the period ending {}.",
+                        r.end_period
+                    )
+                } else {
+                    let count_u32 = u32::try_from(count).unwrap_or(u32::MAX);
+                    let _ = self.storage.add_pending_new_declarations(count_u32);
+                    self.pending_new_declarations = self.storage.get_pending_new_declarations();
+                    format!("Generated {count} declaration(s) from imported transactions.")
+                };
+                self.status_message = Some((msg, styles::MessageKind::Success));
+            }
+            Err(e) => self.set_error(e),
+        }
+    }
+
     fn handle_sync_done(&mut self, result: Result<crate::sync::SyncResult, String>) {
         let now = chrono::Local::now().naive_local();
         match result {
@@ -558,7 +806,8 @@ impl App {
                     let _ = self.storage.clear_last_sync_issue();
                     self.last_sync_issue = None;
                 }
-                self.warning_banner = check_holiday_warning(&self.config);
+                self.holidays = load_holidays(&self.config);
+                self.warning_banner = check_holiday_warning(&self.holidays);
 
                 let count = r.created_declarations.len();
                 if count > 0 {
@@ -578,10 +827,33 @@ impl App {
     }
 }
 
+/// Short, actionable text for the IBKR error codes we recognise. Raw codes
+/// ("IBKR API Error 1020: Invalid request or unable to validate request.")
+/// say nothing a user can act on and are far too long for a status pill.
+/// See `ibkr_flex::FATAL_ERROR_CODES` for the codes that never retry.
+const IBKR_REASONS: &[(&str, &str)] = &[
+    ("1010", "Legacy Flex Query \u{2014} recreate it in IBKR"),
+    ("1011", "IBKR service account is inactive"),
+    ("1012", "Flex token expired \u{2014} make a new one"),
+    ("1013", "Blocked by an IBKR IP restriction"),
+    ("1014", "IBKR does not recognise the Query ID"),
+    ("1015", "IBKR does not recognise the token"),
+    ("1016", "IBKR account is invalid"),
+    ("1017", "IBKR reference code expired"),
+    ("1020", "Flex token or Query ID rejected"),
+];
+
 /// Every error is retried automatically at least once a day, so the message
 /// never claims "won't retry" — only whether it's hourly (now) or tomorrow.
 fn classify_sync_error(e: &str, synced_today: bool) -> (String, bool) {
-    let (reason, should_retry) = if e.contains("IBKR API Error 1001:")
+    let known = IBKR_REASONS
+        .iter()
+        .find(|(code, _)| e.contains(&format!("IBKR API Error {code}:")))
+        .map(|(_, reason)| (*reason).to_string());
+
+    let (reason, should_retry) = if let Some(reason) = known {
+        (reason, false)
+    } else if e.contains("IBKR API Error 1001:")
         || e.contains("IBKR API Error 1018:")
         || e.contains("IBKR API Error 1019:")
     {
@@ -615,6 +887,8 @@ impl App {
         declarations: Vec<crate::models::Declaration>,
     ) -> Self {
         let (auto_sync_tx, auto_sync_rx) = mpsc::channel::<()>();
+        let holidays = HolidayCalendar::load_embedded();
+        let summary = Summary::compute(&declarations, &holidays, chrono::Local::now().date_naive());
         Self {
             config,
             config_file,
@@ -643,9 +917,14 @@ impl App {
             details_dialog: None,
             assessment_dialog: None,
             carryforward_dialog: None,
+            backfill_dialog: None,
             error_dialog: None,
             show_import_hint: false,
             confirm_discard_config: false,
+            summary,
+            last_transaction_date: None,
+            holidays,
+            theme_applied: false,
             ctx: egui::Context::default(),
             auto_sync_tx,
             auto_sync_rx,
@@ -751,6 +1030,11 @@ impl App {
     pub fn render(&mut self, ctx: &egui::Context) {
         self.ctx = ctx.clone();
 
+        if !self.theme_applied {
+            self.theme_applied = true;
+            styles::apply(ctx);
+        }
+
         if !self.scheduler_started {
             self.scheduler_started = true;
             let tx = self.auto_sync_tx.clone();
@@ -772,26 +1056,36 @@ impl App {
             || self.details_dialog.is_some()
             || self.assessment_dialog.is_some()
             || self.carryforward_dialog.is_some()
+            || self.backfill_dialog.is_some()
             || self.error_dialog.is_some()
             || self.confirm_force_sync
             || self.confirm_discard_config;
 
-        egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(22.0)
+        egui::TopBottomPanel::top("app_header")
+            .exact_height(52.0)
+            .frame(styles::bar_frame(false))
             .show(ctx, |ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.colored_label(
-                        ui.visuals().widgets.noninteractive.fg_stroke.color,
-                        "Double-click a row to open details, or a column header to sort",
-                    );
+                ui.add_enabled_ui(!modal_open, |ui| {
+                    main_window::header(ui, self);
                 });
             });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_enabled_ui(!modal_open, |ui| {
-                main_window::show(ui, self);
+        egui::TopBottomPanel::bottom("action_bar")
+            .exact_height(main_window::action_bar_height(self))
+            .frame(styles::bar_frame(true))
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!modal_open, |ui| {
+                    main_window::action_bar(ui, self);
+                });
             });
-        });
+
+        egui::CentralPanel::default()
+            .frame(styles::central_frame())
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!modal_open, |ui| {
+                    main_window::show(ui, self);
+                });
+            });
 
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.error_dialog.is_some() {
@@ -802,6 +1096,8 @@ impl App {
                 self.confirm_force_sync = false;
             } else if self.assessment_dialog.is_some() {
                 self.assessment_dialog = None;
+            } else if self.backfill_dialog.is_some() {
+                self.backfill_dialog = None;
             } else if self.carryforward_dialog.is_some() {
                 self.carryforward_dialog = None;
             } else if self.details_dialog.is_some() {
@@ -825,6 +1121,7 @@ impl App {
         super::details_dialog::show(ctx, self);
         super::assessment_dialog::show(ctx, self);
         super::carryforward_dialog::show(ctx, self);
+        super::backfill_dialog::show(ctx, self);
 
         self.show_modal_dialogs(ctx);
     }
@@ -868,10 +1165,13 @@ pub fn load_filtered(storage: &Storage, scope: FilterScope) -> Vec<Declaration> 
     }
 }
 
-fn check_holiday_warning(config: &UserConfig) -> Option<String> {
+fn load_holidays(config: &UserConfig) -> HolidayCalendar {
     let mut calendar = HolidayCalendar::load_embedded();
-    let data_dir = app_config::get_effective_data_dir_path(config);
-    calendar.merge_file(&data_dir);
+    calendar.merge_file(&app_config::get_effective_data_dir_path(config));
+    calendar
+}
+
+fn check_holiday_warning(calendar: &HolidayCalendar) -> Option<String> {
     let year = chrono::Local::now().year();
     if calendar.is_year_loaded(year) {
         None
@@ -881,5 +1181,48 @@ fn check_holiday_warning(config: &UserConfig) -> Option<String> {
              Exchange rate lookback near holidays may be inaccurate. \
              Click Sync or update the app."
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fatal_ibkr_codes_get_an_actionable_reason() {
+        let raw = "failed to fetch IBKR Flex Query report: IBKR API Error 1020: \
+                   Invalid request or unable to validate request.";
+        let (msg, retry) = classify_sync_error(raw, false);
+        assert!(!retry, "1020 is fatal, retrying cannot help");
+        assert!(
+            msg.starts_with("Flex token or Query ID rejected"),
+            "raw API code leaked into the UI: {msg}"
+        );
+    }
+
+    #[test]
+    fn transient_codes_still_retry() {
+        let (msg, retry) = classify_sync_error("IBKR API Error 1018: too many requests", false);
+        assert!(retry);
+        assert!(msg.contains("temporarily unavailable"), "{msg}");
+    }
+
+    #[test]
+    fn unknown_errors_pass_through_unchanged() {
+        let (msg, retry) = classify_sync_error("disk on fire", false);
+        assert!(!retry);
+        assert!(msg.starts_with("disk on fire"), "{msg}");
+    }
+
+    /// The header reserves a fixed strip for its controls, so a reason that
+    /// grows past the pill budget would start eliding mid-word.
+    #[test]
+    fn mapped_reasons_fit_the_status_pill() {
+        for (code, reason) in IBKR_REASONS {
+            assert!(
+                reason.chars().count() <= 39,
+                "reason for {code} is too long for the header pill: {reason}"
+            );
+        }
     }
 }

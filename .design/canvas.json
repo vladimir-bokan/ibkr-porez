@@ -1,0 +1,25 @@
+{
+  "artboards": [
+    { "file": "Main.dc.html", "x": 0, "y": 0, "w": 1100, "h": 700, "title": "Main window" },
+    { "file": "FirstRun.dc.html", "x": 1220, "y": 0, "w": 1100, "h": 700, "title": "First run / not configured" },
+    { "file": "ConfigDialog.dc.html", "x": 0, "y": 860, "w": 1100, "h": 700, "title": "Config dialog" },
+    { "file": "DetailsDialog.dc.html", "x": 1220, "y": 860, "w": 1100, "h": 700, "title": "Declaration details" }
+  ],
+  "annotations": [
+    {
+      "id": "brief",
+      "x": 0,
+      "y": -170,
+      "w": 520,
+      "text": "ibkr-porez — dark-only redesign\n\negui-implementable on purpose: flat fills, 1px borders, 4–8px radii, one type family at 4 sizes, no shadows or gradients. Icons here are SVG; egui gets the closest bundled glyph.\n\nPalette is oklch-derived: bg #101316 / surface #191c20 / raised #22262a, teal #55c7ba as the only action accent, amber = money owed, green = settled."
+    },
+    {
+      "id": "kpi-note",
+      "x": 0,
+      "y": 760,
+      "w": 520,
+      "text": "New vs. today: KPI row (tax due, drafts, next deadline, paid YTD), year grouping in the table, status as badges, a selection bar that replaces the cramped bulk-action combo in the filter row, and the sync state moved into the header."
+    }
+  ],
+  "launch": { "view": "canvas" }
+}
