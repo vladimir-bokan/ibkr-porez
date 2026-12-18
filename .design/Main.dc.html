@@ -1,0 +1,309 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Ubuntu:wght@300;400;500;700&display=swap">
+  <style>
+    body { margin: 0; }
+    a { color: #55c7ba; text-decoration: none; }
+    a:hover { color: #85cb94; }
+    .app {
+      --bg: #101316; --surface: #191c20; --raised: #22262a;
+      --line: #2e3238; --line-strong: #3f444b;
+      --text: #e6e8ea; --muted: #9a9fa6; --faint: #6f757d;
+      --teal: #55c7ba; --teal-dim: #256a63;
+      --amber: #deb369; --amber-dim: #745928;
+      --green: #85cb94; --green-dim: #3d6646;
+      --red: #e97871; --red-dim: #7a3a36;
+      --slate: #969fab; --slate-dim: #43484f;
+      font-family: Ubuntu, "Ubuntu Light", system-ui, sans-serif;
+      font-weight: 400;
+      font-size: 13px;
+      line-height: 1.35;
+      color: var(--text);
+      background: var(--bg);
+      -webkit-font-smoothing: antialiased;
+    }
+    .num { font-family: "Hack", ui-monospace, "DejaVu Sans Mono", monospace; font-variant-numeric: tabular-nums; }
+    .eyebrow { font-size: 10px; letter-spacing: 0.09em; text-transform: uppercase; color: var(--faint); }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 30px; padding: 0 12px; border-radius: 5px;
+      border: 1px solid var(--line-strong); background: var(--raised);
+      color: var(--text); font-size: 13px; font-family: inherit; cursor: pointer;
+    }
+    .btn-primary { background: var(--teal-dim); border-color: var(--teal); color: #eafbf8; }
+    .btn-icon { width: 30px; padding: 0; justify-content: center; }
+    .btn-ghost { height: 22px; padding: 0 8px; font-size: 12px; background: transparent; border-color: var(--line); color: var(--muted); border-radius: 4px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 24px; padding: 0 10px; border-radius: 12px;
+      background: var(--surface); border: 1px solid var(--line);
+      font-size: 12px; color: var(--muted);
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+    .kpi {
+      background: var(--surface); border: 1px solid var(--line);
+      border-radius: 8px; padding: 12px 14px;
+      display: flex; flex-direction: column; gap: 5px; min-width: 0;
+    }
+    .kpi-value { font-size: 21px; line-height: 1.1; letter-spacing: -0.01em; }
+    .kpi-sub { font-size: 11px; color: var(--faint); }
+    .seg { display: flex; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 2px; gap: 2px; }
+    .seg > button {
+      height: 24px; padding: 0 12px; border: 0; border-radius: 4px;
+      background: transparent; color: var(--muted); font-size: 12px; font-family: inherit; cursor: pointer;
+    }
+    .seg > button[data-on="1"] { background: var(--raised); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-strong); }
+    .th { font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
+    .row { display: grid; grid-template-columns: 34px 44px 84px 176px 1fr 118px 92px 214px; align-items: center; height: 34px; padding: 0 16px; border-bottom: 1px solid #1a1e22; column-gap: 8px; }
+    .row[data-sel="1"] { background: #171f22; box-shadow: inset 2px 0 0 var(--teal); }
+    .badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 4px; font-size: 11px; }
+    .box { width: 14px; height: 14px; border-radius: 3px; border: 1px solid var(--line-strong); background: var(--bg); }
+    .box[data-on="1"] { background: var(--teal-dim); border-color: var(--teal); }
+  </style>
+</helmet>
+
+<div class="app" style="width: 1100px; height: 700px; display: flex; flex-direction: column; overflow: hidden;">
+
+  <!-- ── header ─────────────────────────────────────────── -->
+  <div style="height: 52px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 16px; background: #191c20; border-bottom: 1px solid #2e3238;">
+    <div style="display: flex; align-items: center; gap: 9px;">
+      <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
+        <rect x="1.5" y="1.5" width="15" height="15" rx="4" stroke="#55c7ba" stroke-width="1.4"></rect>
+        <path d="M5.5 11.5L8 7.5l2 2.6L12.5 6" stroke="#55c7ba" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path>
+      </svg>
+      <span style="font-size: 14px; font-weight: 500; letter-spacing: 0.01em;">IBKR Porez</span>
+      <span class="num" style="font-size: 11px; color: #6f757d;">1.9.0</span>
+    </div>
+
+    <div style="width: 1px; height: 22px; background: #2e3238;"></div>
+
+    <div style="display: flex; align-items: center; gap: 8px;">
+      <span class="pill"><span class="dot" style="background: #85cb94;"></span>Synced 09:12</span>
+      <span class="pill">
+        <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+          <circle cx="6" cy="6" r="4.4" stroke="#9a9fa6" stroke-width="1.2"></circle>
+          <path d="M6 3.6V6l1.8 1.1" stroke="#9a9fa6" stroke-width="1.2" stroke-linecap="round"></path>
+        </svg>
+        Next sync tomorrow
+      </span>
+    </div>
+
+    <div style="flex-grow: 1;"></div>
+
+    <div style="display: flex; align-items: center; gap: 8px;">
+      <button class="btn btn-primary" type="button">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="M12 7a5 5 0 1 1-1.6-3.7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"></path>
+          <path d="M12.2 1.6v2.9H9.3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+        Sync now
+      </button>
+      <button class="btn btn-icon" type="button" aria-label="More actions">
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+          <path d="M2 3.5h10M2 7h10M2 10.5h10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"></path>
+        </svg>
+      </button>
+      <button class="btn btn-icon" type="button" aria-label="Configuration">
+        <svg width="15" height="15" viewBox="0 0 15 15" fill="none" aria-hidden="true">
+          <circle cx="7.5" cy="7.5" r="2.2" stroke="currentColor" stroke-width="1.3"></circle>
+          <path d="M7.5 1.4v1.8M7.5 11.8v1.8M13.6 7.5h-1.8M3.2 7.5H1.4M11.8 3.2l-1.3 1.3M4.5 10.5l-1.3 1.3M11.8 11.8l-1.3-1.3M4.5 4.5L3.2 3.2" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"></path>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- ── KPI cards ──────────────────────────────────────── -->
+  <div style="flex: none; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; padding: 14px 16px;">
+    <div class="kpi" style="border-color: #745928;">
+      <span class="eyebrow">Tax due now</span>
+      <span class="kpi-value num" style="color: #deb369;">147 320.00 <span style="font-size: 12px; color: #9a9fa6;">RSD</span></span>
+      <span class="kpi-sub">across 2 declarations</span>
+    </div>
+    <div class="kpi">
+      <span class="eyebrow">Drafts</span>
+      <span class="kpi-value num">3</span>
+      <span class="kpi-sub">waiting to be submitted</span>
+    </div>
+    <div class="kpi">
+      <span class="eyebrow">Next filing deadline</span>
+      <span class="kpi-value num">2026-09-17</span>
+      <span class="kpi-sub" style="color: #deb369;">in 12 days &middot; declaration #12</span>
+    </div>
+    <div class="kpi">
+      <span class="eyebrow">Paid in 2026</span>
+      <span class="kpi-value num" style="color: #85cb94;">412 880.00 <span style="font-size: 12px; color: #9a9fa6;">RSD</span></span>
+      <span class="kpi-sub">9 declarations finalized</span>
+    </div>
+  </div>
+
+  <!-- ── filter bar ─────────────────────────────────────── -->
+  <div style="flex: none; height: 40px; display: flex; align-items: center; gap: 12px; padding: 0 16px;">
+    <div class="seg">
+      <button type="button" data-on="1">Active</button>
+      <button type="button">Pending payment</button>
+      <button type="button">All</button>
+    </div>
+    <span style="font-size: 12px; color: #6f757d;">12 declarations</span>
+    <div style="flex-grow: 1;"></div>
+    <button class="btn btn-ghost" type="button">Select all</button>
+  </div>
+
+  <!-- ── table ──────────────────────────────────────────── -->
+  <div style="flex-grow: 1; min-height: 0; display: flex; flex-direction: column; background: #141719; border-top: 1px solid #2e3238; border-bottom: 1px solid #2e3238;">
+    <div class="row th" style="height: 30px; border-bottom: 1px solid #2e3238; background: #191c20;">
+      <span></span>
+      <span>#</span>
+      <span>Type</span>
+      <span>Period</span>
+      <span style="text-align: right;">Tax</span>
+      <span>Status</span>
+      <span>Created &#9660;</span>
+      <span></span>
+    </div>
+
+    <div style="flex-grow: 1; min-height: 0; overflow: hidden;">
+
+      <div style="display: flex; align-items: center; gap: 10px; padding: 9px 16px 5px;">
+        <span class="eyebrow" style="color: #9a9fa6;">2026</span>
+        <span style="flex-grow: 1; height: 1px; background: #22262a;"></span>
+        <span class="num" style="font-size: 11px; color: #6f757d;">147 320.00 RSD due</span>
+      </div>
+
+      <div class="row" data-sel="1">
+        <span><span class="box" data-on="1"></span></span>
+        <span class="num" style="color: #9a9fa6;">12</span>
+        <span><span class="badge" style="background: #1d2a2f; color: #7fb8c9;">PPDG-3R</span></span>
+        <span class="num" style="color: #9a9fa6;">2026-04-01 &rarr; 06-30</span>
+        <span class="num" style="text-align: right;">73 660.00</span>
+        <span><span class="badge" style="background: #2a2216; color: #deb369;"><span class="dot" style="background: #deb369;"></span>Submitted</span></span>
+        <span class="num" style="color: #6f757d;">2026-07-02</span>
+        <span style="display: flex; gap: 5px; justify-content: flex-end;">
+          <button class="btn btn-ghost" type="button" style="color: #deb369; border-color: #745928;">Pay</button>
+          <button class="btn btn-ghost" type="button">Set tax</button>
+          <button class="btn btn-ghost" type="button">Export</button>
+        </span>
+      </div>
+
+      <div class="row">
+        <span><span class="box"></span></span>
+        <span class="num" style="color: #9a9fa6;">11</span>
+        <span><span class="badge" style="background: #2b2130; color: #bd93c9;">PP OPO</span></span>
+        <span class="num" style="color: #9a9fa6;">2026-06-18</span>
+        <span class="num" style="text-align: right;">73 660.00</span>
+        <span><span class="badge" style="background: #2a2216; color: #deb369;"><span class="dot" style="background: #deb369;"></span>Pending</span></span>
+        <span class="num" style="color: #6f757d;">2026-06-19</span>
+        <span style="display: flex; gap: 5px; justify-content: flex-end;">
+          <button class="btn btn-ghost" type="button" style="color: #deb369; border-color: #745928;">Pay</button>
+          <button class="btn btn-ghost" type="button">Set tax</button>
+          <button class="btn btn-ghost" type="button">Export</button>
+        </span>
+      </div>
+
+      <div class="row">
+        <span><span class="box"></span></span>
+        <span class="num" style="color: #9a9fa6;">10</span>
+        <span><span class="badge" style="background: #2b2130; color: #bd93c9;">PP OPO</span></span>
+        <span class="num" style="color: #9a9fa6;">2026-05-21</span>
+        <span class="num" style="text-align: right;">18 402.50</span>
+        <span><span class="badge" style="background: #212429; color: #969fab;"><span class="dot" style="background: #969fab;"></span>Draft</span></span>
+        <span class="num" style="color: #6f757d;">2026-05-22</span>
+        <span style="display: flex; gap: 5px; justify-content: flex-end;">
+          <button class="btn btn-ghost" type="button" style="color: #55c7ba; border-color: #256a63;">Submit</button>
+          <button class="btn btn-ghost" type="button">Export</button>
+        </span>
+      </div>
+
+      <div class="row">
+        <span><span class="box"></span></span>
+        <span class="num" style="color: #9a9fa6;">9</span>
+        <span><span class="badge" style="background: #2b2130; color: #bd93c9;">PP OPO</span></span>
+        <span class="num" style="color: #9a9fa6;">2026-04-16</span>
+        <span class="num" style="text-align: right;">9 118.00</span>
+        <span><span class="badge" style="background: #1e2a21; color: #85cb94;"><span class="dot" style="background: #85cb94;"></span>Finalized</span></span>
+        <span class="num" style="color: #6f757d;">2026-04-17</span>
+        <span style="display: flex; gap: 5px; justify-content: flex-end;">
+          <button class="btn btn-ghost" type="button">Revert</button>
+          <button class="btn btn-ghost" type="button">Set tax</button>
+          <button class="btn btn-ghost" type="button">Export</button>
+        </span>
+      </div>
+
+      <div class="row">
+        <span><span class="box"></span></span>
+        <span class="num" style="color: #9a9fa6;">8</span>
+        <span><span class="badge" style="background: #1d2a2f; color: #7fb8c9;">PPDG-3R</span></span>
+        <span class="num" style="color: #9a9fa6;">2026-01-01 &rarr; 03-31</span>
+        <span class="num" style="text-align: right;">204 915.00</span>
+        <span><span class="badge" style="background: #1e2a21; color: #85cb94;"><span class="dot" style="background: #85cb94;"></span>Finalized</span></span>
+        <span class="num" style="color: #6f757d;">2026-04-02</span>
+        <span style="display: flex; gap: 5px; justify-content: flex-end;">
+          <button class="btn btn-ghost" type="button">Revert</button>
+          <button class="btn btn-ghost" type="button">Set tax</button>
+          <button class="btn btn-ghost" type="button">Export</button>
+        </span>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 10px; padding: 12px 16px 5px;">
+        <span class="eyebrow" style="color: #9a9fa6;">2025</span>
+        <span style="flex-grow: 1; height: 1px; background: #22262a;"></span>
+        <span class="num" style="font-size: 11px; color: #6f757d;">all settled</span>
+      </div>
+
+      <div class="row">
+        <span><span class="box"></span></span>
+        <span class="num" style="color: #9a9fa6;">7</span>
+        <span><span class="badge" style="background: #2b2130; color: #bd93c9;">PP OPO</span></span>
+        <span class="num" style="color: #9a9fa6;">2025-12-11</span>
+        <span class="num" style="text-align: right;">12 640.00</span>
+        <span><span class="badge" style="background: #1e2a21; color: #85cb94;"><span class="dot" style="background: #85cb94;"></span>Finalized</span></span>
+        <span class="num" style="color: #6f757d;">2025-12-12</span>
+        <span style="display: flex; gap: 5px; justify-content: flex-end;">
+          <button class="btn btn-ghost" type="button">Revert</button>
+          <button class="btn btn-ghost" type="button">Set tax</button>
+          <button class="btn btn-ghost" type="button">Export</button>
+        </span>
+      </div>
+
+      <div class="row">
+        <span><span class="box"></span></span>
+        <span class="num" style="color: #9a9fa6;">6</span>
+        <span><span class="badge" style="background: #1d2a2f; color: #7fb8c9;">PPDG-3R</span></span>
+        <span class="num" style="color: #9a9fa6;">2025-10-01 &rarr; 12-31</span>
+        <span class="num" style="text-align: right;">88 004.00</span>
+        <span><span class="badge" style="background: #1e2a21; color: #85cb94;"><span class="dot" style="background: #85cb94;"></span>Finalized</span></span>
+        <span class="num" style="color: #6f757d;">2026-01-04</span>
+        <span style="display: flex; gap: 5px; justify-content: flex-end;">
+          <button class="btn btn-ghost" type="button">Revert</button>
+          <button class="btn btn-ghost" type="button">Set tax</button>
+          <button class="btn btn-ghost" type="button">Export</button>
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── selection action bar ───────────────────────────── -->
+  <div style="flex: none; height: 46px; display: flex; align-items: center; gap: 10px; padding: 0 16px; background: #191c20;">
+    <span class="num" style="font-size: 12px; color: #55c7ba;">1 selected</span>
+    <span style="font-size: 12px; color: #6f757d;">&mdash; apply to all selected:</span>
+    <button class="btn" type="button" style="gap: 10px;">
+      Mark submitted
+      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true">
+        <path d="M2 3.8L5 6.6l3-2.8" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"></path>
+      </svg>
+    </button>
+    <button class="btn btn-primary" type="button">Apply</button>
+    <div style="flex-grow: 1;"></div>
+    <button class="btn btn-ghost" type="button">Clear selection</button>
+  </div>
+
+</div>
+</x-dc>
+</body>
+</html>

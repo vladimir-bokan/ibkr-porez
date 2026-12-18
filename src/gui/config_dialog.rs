@@ -1,9 +1,10 @@
-use eframe::egui;
+use eframe::egui::{self, RichText};
 
 use crate::config as app_config;
 use crate::models::UserConfig;
 
 use super::app::App;
+use super::styles;
 
 pub struct ConfigDialog {
     pub config: UserConfig,
@@ -45,8 +46,9 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
 
     egui::Window::new("Configuration")
         .collapsible(false)
-        .resizable(false)
-        .default_width(500.0)
+        .resizable(true)
+        .default_width(660.0)
+        .default_height(600.0)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             render_form(ui, dialog, &mut save, &mut cancel);
@@ -93,107 +95,247 @@ fn render_form(ui: &mut egui::Ui, dialog: &mut ConfigDialog, save: &mut bool, ca
             .map(|i| i.message)
     };
 
-    ui.heading("Personal Taxpayer Data");
-    ui.add_space(4.0);
-    field(
-        ui,
-        "Personal ID (JMBG)",
-        &mut dialog.config.personal_id,
-        err_for("personal_id"),
-    );
-    field(
-        ui,
-        "Full Name",
-        &mut dialog.config.full_name,
-        err_for("full_name"),
-    );
-    field(
-        ui,
-        "Address",
-        &mut dialog.config.address,
-        err_for("address"),
-    );
-    field(
-        ui,
-        "City Code",
-        &mut dialog.config.city_code,
-        err_for("city_code"),
-    );
-    field(ui, "Phone", &mut dialog.config.phone, err_for("phone"));
-    field(ui, "Email", &mut dialog.config.email, err_for("email"));
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .max_height(ui.available_height() - 46.0)
+        .show(ui, |ui| {
+            taxpayer_section(ui, dialog, &err_for);
+            ui.add_space(12.0);
+            flex_section(ui, dialog, &err_for);
+            ui.add_space(12.0);
+            folders_section(ui, dialog);
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Version").size(12.0).color(styles::MUTED));
+                ui.label(
+                    styles::mono(env!("CARGO_PKG_VERSION"))
+                        .size(12.0)
+                        .color(styles::FAINT),
+                );
+            });
+        });
 
-    ui.add_space(12.0);
-    ui.heading("IBKR Flex Parameters");
-    ui.add_space(4.0);
-    field(
-        ui,
-        "Flex Token",
-        &mut dialog.config.ibkr_token,
-        err_for("ibkr_token"),
-    );
-    field(
-        ui,
-        "Flex Query ID",
-        &mut dialog.config.ibkr_query_id,
-        err_for("ibkr_query_id"),
-    );
-    ui.hyperlink_to(
-        "How to get Flex Token and Flex Query ID in IBKR",
-        "https://andgineer.github.io/ibkr-porez/en/ibkr.html",
-    );
-
-    ui.add_space(12.0);
-    ui.heading("App Settings");
-    ui.add_space(4.0);
+    ui.separator();
     ui.horizontal(|ui| {
-        ui.label("Version:");
-        ui.label(env!("CARGO_PKG_VERSION"));
+        match issues.len() {
+            0 => ui.label(
+                RichText::new("Ready to sync")
+                    .size(12.0)
+                    .color(styles::GREEN),
+            ),
+            n => ui.label(
+                RichText::new(format!("{n} field(s) need fixing before syncing"))
+                    .size(12.0)
+                    .color(styles::AMBER),
+            ),
+        };
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let btn = egui::Button::new(
+                RichText::new("Save").color(egui::Color32::from_rgb(0xea, 0xfb, 0xf8)),
+            )
+            .fill(styles::TEAL_DIM)
+            .stroke(egui::Stroke::new(1.0, styles::TEAL));
+            if ui.add(btn).clicked() {
+                *save = true;
+            }
+            if ui.button("Cancel").clicked() {
+                *cancel = true;
+            }
+        });
     });
+}
 
-    dir_field(ui, "Data Directory", &mut dialog.data_dir_str);
-    dir_field(ui, "Output Folder", &mut dialog.output_folder_str);
+type ErrLookup<'a> = dyn Fn(&str) -> Option<&'a str> + 'a;
 
-    ui.horizontal(|ui| {
-        ui.label("Config & Logs:");
+fn taxpayer_section(ui: &mut egui::Ui, dialog: &mut ConfigDialog, err_for: &ErrLookup<'_>) {
+    section(ui, "Taxpayer", |ui| {
+        ui.columns(2, |c| {
+            field(
+                &mut c[0],
+                "Personal ID (JMBG)",
+                &mut dialog.config.personal_id,
+                err_for("personal_id"),
+            );
+            field(
+                &mut c[1],
+                "Full name",
+                &mut dialog.config.full_name,
+                err_for("full_name"),
+            );
+        });
+        field(
+            ui,
+            "Address",
+            &mut dialog.config.address,
+            err_for("address"),
+        );
+        ui.columns(3, |c| {
+            field(
+                &mut c[0],
+                "City code",
+                &mut dialog.config.city_code,
+                err_for("city_code"),
+            );
+            field(
+                &mut c[1],
+                "Phone",
+                &mut dialog.config.phone,
+                err_for("phone"),
+            );
+            field(
+                &mut c[2],
+                "Email",
+                &mut dialog.config.email,
+                err_for("email"),
+            );
+        });
+    });
+}
+
+fn flex_section(ui: &mut egui::Ui, dialog: &mut ConfigDialog, err_for: &ErrLookup<'_>) {
+    section(ui, "IBKR Flex", |ui| {
+        ui.columns(2, |c| {
+            field(
+                &mut c[0],
+                "Flex token",
+                &mut dialog.config.ibkr_token,
+                err_for("ibkr_token"),
+            );
+            field(
+                &mut c[1],
+                "Flex query ID",
+                &mut dialog.config.ibkr_query_id,
+                err_for("ibkr_query_id"),
+            );
+        });
+        ui.add_space(2.0);
+        ui.hyperlink_to(
+            RichText::new("Where to find these in IBKR").size(12.0),
+            "https://andgineer.github.io/ibkr-porez/en/ibkr.html",
+        );
+    });
+}
+
+fn folders_section(ui: &mut egui::Ui, dialog: &mut ConfigDialog) {
+    section(ui, "Folders", |ui| {
+        dir_field(ui, "Data directory", &mut dialog.data_dir_str);
+        dir_field(
+            ui,
+            "Output folder for generated XML",
+            &mut dialog.output_folder_str,
+        );
+
         let config_dir = app_config::config_dir();
-        ui.label(config_dir.display().to_string());
-        if ui.small_button("Open").clicked() {
-            let _ = open::that(&config_dir);
-        }
+        label(ui, "Config & logs");
+        ui.horizontal(|ui| {
+            ui.label(
+                styles::mono(config_dir.display().to_string())
+                    .size(12.0)
+                    .color(styles::MUTED),
+            );
+            if ui.small_button("Open").clicked() {
+                let _ = open::that(&config_dir);
+            }
+        });
     });
+}
 
-    ui.add_space(16.0);
-    ui.horizontal(|ui| {
-        if ui.button("Save").clicked() {
-            *save = true;
+fn section<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.label(styles::eyebrow(title));
+    ui.add_space(6.0);
+    egui::Frame::new()
+        .fill(styles::SURFACE)
+        .stroke(egui::Stroke::new(1.0, styles::LINE))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(16, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+            add(ui)
+        })
+        .inner
+}
+
+fn label(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.0).color(styles::MUTED));
+}
+
+/// Label above the input, error underneath — keeps long values readable
+/// and leaves room for the validation message without shifting the grid.
+fn field(ui: &mut egui::Ui, text: &str, value: &mut String, error: Option<&str>) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        label(ui, text);
+        let edit = egui::TextEdit::singleline(value)
+            .desired_width(f32::INFINITY)
+            .font(egui::TextStyle::Monospace);
+        if error.is_some() {
+            ui.add(edit.text_color(styles::RED));
+        } else {
+            ui.add(edit);
         }
-        if ui.button("Cancel").clicked() {
-            *cancel = true;
+        if let Some(msg) = error {
+            ui.label(RichText::new(msg).size(11.0).color(styles::RED));
         }
     });
 }
 
-fn field(ui: &mut egui::Ui, label: &str, value: &mut String, error: Option<&str>) {
-    ui.horizontal(|ui| {
-        ui.label(format!("{label}:"));
-        ui.text_edit_singleline(value);
-    });
-    if let Some(msg) = error {
-        ui.colored_label(ui.visuals().warn_fg_color, format!("  ⚠ {msg}"));
-    }
+/// `rfd` opens a folder picker through xdg-desktop-portal, falling back to
+/// zenity/kdialog. Minimal desktops (WSL, bare X sessions, containers) have
+/// none of them, and `pick_folder()` then just returns `None` — which is
+/// indistinguishable from the user cancelling, so the button looks dead.
+/// Probe once and disable it instead; the field itself is still typeable.
+#[cfg(target_os = "linux")]
+fn folder_picker_available() -> bool {
+    static AVAILABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        let on_path = |bin: &str| {
+            std::env::var_os("PATH").is_some_and(|paths| {
+                std::env::split_paths(&paths).any(|dir| dir.join(bin).is_file())
+            })
+        };
+        on_path("zenity")
+            || on_path("kdialog")
+            || std::path::Path::new(
+                "/usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service",
+            )
+            .exists()
+    })
 }
 
-fn dir_field(ui: &mut egui::Ui, label: &str, value: &mut String) {
-    ui.horizontal(|ui| {
-        ui.label(format!("{label}:"));
-        ui.text_edit_singleline(value);
-        if ui.small_button("Browse...").clicked()
-            && let Some(path) = rfd::FileDialog::new().pick_folder()
-        {
-            *value = path.display().to_string();
-        }
-        if !value.is_empty() && ui.small_button("Open").clicked() {
-            let _ = open::that(value.as_str());
-        }
+#[cfg(not(target_os = "linux"))]
+fn folder_picker_available() -> bool {
+    true
+}
+
+fn dir_field(ui: &mut egui::Ui, text: &str, value: &mut String) {
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        label(ui, text);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let can_browse = folder_picker_available();
+                let browse = ui
+                    .add_enabled(can_browse, egui::Button::new("Browse...").small())
+                    .on_disabled_hover_text(
+                        "No folder picker on this system \u{2014} install zenity, \
+                         or type the path into the field.",
+                    );
+                if browse.clicked()
+                    && let Some(path) = rfd::FileDialog::new().pick_folder()
+                {
+                    *value = path.display().to_string();
+                }
+                if !value.is_empty() && ui.small_button("Open").clicked() {
+                    let _ = open::that(value.as_str());
+                }
+                ui.add(
+                    egui::TextEdit::singleline(value)
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Monospace),
+                );
+            });
+        });
     });
 }
