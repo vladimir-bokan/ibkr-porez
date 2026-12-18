@@ -175,13 +175,13 @@ impl<'a> TaxCalculator<'a> {
                     // the Flex report) when present; otherwise the cost basis is
                     // unknown — record a loud warning instead of silently treating
                     // the entire proceeds as a gain.
-                    let (purchase_date, purchase_price) = match (txn.open_date, txn.open_price) {
-                        (Some(d), Some(p)) => (d, p),
-                        _ => {
+                    let (purchase_date, purchase_price) =
+                        if let (Some(d), Some(p)) = (txn.open_date, txn.open_price) {
+                            (d, p)
+                        } else {
                             self.warn_uncovered(&txn.symbol, sale_date, remaining);
                             (sale_date, Decimal::ZERO)
-                        }
-                    };
+                        };
                     entries.push(self.create_entry(
                         &txn.symbol,
                         remaining,

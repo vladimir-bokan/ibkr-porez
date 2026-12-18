@@ -66,6 +66,10 @@ impl GainsReport {
         m.insert("calculated_tax_rsd".into(), format!("{tax:.2}").into());
         m.insert("estimated_tax_rsd".into(), format!("{tax:.2}").into());
         m.insert("foreign_tax_paid_rsd".into(), "0.00".into());
+        // Persisted so the uncovered-sale warnings survive past report generation.
+        if !self.warnings.is_empty() {
+            m.insert("warnings".into(), self.warnings.clone().into());
+        }
         m
     }
 }
@@ -221,4 +225,28 @@ pub fn generate_gains_report(
 
 fn fmt_date(d: NaiveDate) -> String {
     d.format("%Y-%m-%d").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_persists_warnings_only_when_present() {
+        let d = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        let mut r = GainsReport {
+            filename: String::new(),
+            xml_content: String::new(),
+            entries: Vec::new(),
+            period_start: d,
+            period_end: d,
+            warnings: Vec::new(),
+        };
+        assert!(!r.metadata().contains_key("warnings"));
+        r.warnings = vec!["NVDA: 5 uncovered".into()];
+        assert_eq!(
+            r.metadata()["warnings"],
+            serde_json::json!(["NVDA: 5 uncovered"])
+        );
+    }
 }
