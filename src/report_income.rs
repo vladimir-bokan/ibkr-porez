@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
 
 use anyhow::{Result, bail};
 use chrono::{Duration, NaiveDate};
-use regex::Regex;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::*;
 use tracing::debug;
@@ -16,11 +14,9 @@ use crate::models::{
 };
 use crate::nbs::NBSClient;
 use crate::storage::Storage;
+use crate::ticker_alias::TickerAliases;
 
 type GroupKey = (NaiveDate, String, String);
-
-static ENTITY_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"^([0-9A-Za-z.]+)\s*\(([0-9A-Za-z]+)\)").unwrap());
 
 pub struct IncomeReport {
     pub filename: String,
@@ -83,6 +79,48 @@ impl IncomeReport {
 }
 
 /// Generate PP-OPO income declarations for dividends and interest in the given period.
+/// The `(symbol-or-currency, income type)` a transaction groups under.
+/// Dividends group per issuer, coupons per currency.
+#[must_use]
+pub fn income_group_key(txn: &Transaction) -> Option<(String, &'static str)> {
+    match txn.r#type {
+        TransactionType::Dividend => Some((txn.symbol.clone(), "dividend")),
+        TransactionType::Interest => Some((txn.currency.as_code().to_string(), "coupon")),
+        _ => None,
+    }
+}
+
+/// Name of the XML a group produces. Shared so a caller can tell whether a
+/// declaration already exists without building the report first.
+#[must_use]
+pub fn income_filename(sym_or_cur: &str, date: NaiveDate) -> String {
+    format!(
+        "ppopo-{}-{}.xml",
+        sym_or_cur.to_lowercase(),
+        date.format("%Y-%m%d")
+    )
+}
+
+/// Filenames every income group in the window would produce, without doing
+/// any of the work — no exchange-rate lookups, no withholding-tax matching.
+#[must_use]
+pub fn expected_income_filenames(
+    storage: &Storage,
+    start: NaiveDate,
+    end: NaiveDate,
+) -> Vec<String> {
+    let mut all = storage.load_transactions();
+    TickerAliases::load_default().apply(&mut all);
+    let mut names: Vec<String> = all
+        .iter()
+        .filter(|t| t.date >= start && t.date <= end)
+        .filter_map(|t| income_group_key(t).map(|(k, _)| income_filename(&k, t.date)))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 pub fn generate_income_reports(
     storage: &Storage,
     nbs: &NBSClient,
@@ -92,7 +130,8 @@ pub fn generate_income_reports(
     end: NaiveDate,
     force: bool,
 ) -> Result<Vec<IncomeReport>> {
-    let all_txns = storage.load_transactions();
+    let mut all_txns = storage.load_transactions();
+    TickerAliases::load_default().apply(&mut all_txns);
 
     let income_txns: Vec<&Transaction> = all_txns
         .iter()
@@ -140,10 +179,8 @@ fn build_income_groups<'a>(
 
         let wht_rsd = find_withholding_tax(wht_pool, txn, income_type, nbs, force)?;
 
-        let group_key_symbol = if income_type == "dividend" {
-            txn.symbol.clone()
-        } else {
-            txn.currency.as_code().to_string()
+        let Some((group_key_symbol, _)) = income_group_key(txn) else {
+            continue;
         };
 
         let ie = IncomeEntry {
@@ -209,9 +246,7 @@ fn build_income_reports(
 
         let xml = generate_income_xml(&decl_entry, config, holidays);
 
-        let key_lower = sym_or_cur.to_lowercase();
-        let date_part = date.format("%Y-%m%d").to_string();
-        let filename = format!("ppopo-{key_lower}-{date_part}.xml");
+        let filename = income_filename(sym_or_cur, *date);
 
         debug!(%filename, %total_bruto, %porez_za_uplatu, "generated income declaration");
 
@@ -244,10 +279,9 @@ fn find_withholding_tax(
     let mut matched_rsd = Decimal::ZERO;
 
     if income_type == "dividend" {
-        if let Some(caps) = ENTITY_RE.captures(&income_txn.description) {
-            let entity_name = caps.get(1).map_or("", |m| m.as_str());
-            let entity_isin = caps.get(2).map_or("", |m| m.as_str());
-
+        if let Some((entity_name, entity_isin)) =
+            crate::ticker_alias::entity_from_description(&income_txn.description)
+        {
             for wht in &candidates {
                 let desc = &wht.description;
                 if desc.contains(entity_name) || desc.contains(entity_isin) {

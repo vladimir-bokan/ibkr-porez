@@ -17,6 +17,7 @@ const RATES_FILENAME: &str = "rates.json";
 const DECLARATIONS_FILENAME: &str = "declarations.json";
 const CAPITAL_LOSSES_FILENAME: &str = "capital_losses.json";
 const TRANSACTIONS_FILENAME: &str = "transactions.json";
+const SPLITS_FILENAME: &str = "splits.json";
 const DECLARATIONS_DIR: &str = "declarations";
 const FLEX_QUERIES_DIR: &str = "flex-queries";
 const APP_NAME: &str = "ibkr-porez";
@@ -176,6 +177,37 @@ impl Storage {
             self.write_transactions(&existing)?;
         }
         Ok((inserted, updated))
+    }
+
+    /// Share splits parsed from statements, used by the FIFO engine to
+    /// restate lots held across a split.
+    #[must_use]
+    pub fn load_splits(&self) -> Vec<crate::corporate_action::SplitEvent> {
+        let path = self.data_dir.join(SPLITS_FILENAME);
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        serde_json::from_str(&content).unwrap_or_default()
+    }
+
+    /// Merges `new` into the stored set; splits are identified by
+    /// (symbol, date, ratio), so re-importing a statement is a no-op.
+    pub fn save_splits(&self, new: &[crate::corporate_action::SplitEvent]) -> Result<usize> {
+        if new.is_empty() {
+            return Ok(0);
+        }
+        let mut all = self.load_splits();
+        let before = all.len();
+        all.extend_from_slice(new);
+        let all = crate::corporate_action::normalize(all);
+        let added = all.len().saturating_sub(before);
+        if added > 0 {
+            let path = self.data_dir.join(SPLITS_FILENAME);
+            let json = serde_json::to_string_pretty(&all)?;
+            std::fs::write(&path, json)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", self.io_error_hint()))?;
+        }
+        Ok(added)
     }
 
     #[must_use]

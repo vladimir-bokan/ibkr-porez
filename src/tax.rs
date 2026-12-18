@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 
 use anyhow::{Context, Result};
@@ -18,28 +19,95 @@ struct Lot {
     currency: Currency,
 }
 
+/// A sale the FIFO engine could not match to a purchase lot. The cost basis was
+/// defaulted to zero, so the corresponding `TaxReportEntry` overstates the gain
+/// and must be reviewed before filing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TaxWarning {
+    pub symbol: String,
+    pub sale_date: NaiveDate,
+    pub quantity: Decimal,
+    pub message: String,
+}
+
+/// Quantities below this are rounding dust, not a position. A reverse split
+/// exposes it: IBKR credits GSAT's 1-for-15 as 6.6667 shares while the exact
+/// ratio gives 6.6666…, so selling the credited amount would otherwise look
+/// like a 0.0000333-share uncovered sale.
+const QTY_EPSILON: Decimal = Decimal::from_parts(1, 0, 0, false, 6);
+
+/// Decimal places IBKR reports share quantities to.
+const SHARE_DP: u32 = 4;
+
+#[must_use]
+fn is_sell(t: &Transaction) -> bool {
+    t.quantity.is_sign_negative()
+}
+
 pub struct TaxCalculator<'a> {
     nbs: &'a NBSClient<'a>,
     force: bool,
+    /// Share splits to replay against the lots. Empty means "no adjustment",
+    /// which is what every caller got before splits were supported.
+    splits: Vec<crate::corporate_action::SplitEvent>,
+    /// Uncovered-sale warnings collected during the most recent `process_trades`.
+    warnings: RefCell<Vec<TaxWarning>>,
 }
 
 impl<'a> TaxCalculator<'a> {
     #[must_use]
     pub fn new(nbs: &'a NBSClient<'a>) -> Self {
-        Self { nbs, force: false }
+        Self {
+            nbs,
+            force: false,
+            splits: Vec::new(),
+            warnings: RefCell::new(Vec::new()),
+        }
     }
 
     #[must_use]
     pub fn with_force(nbs: &'a NBSClient<'a>, force: bool) -> Self {
-        Self { nbs, force }
+        Self {
+            nbs,
+            force,
+            splits: Vec::new(),
+            warnings: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// Replays `splits` against the lots while matching. Without them a
+    /// pre-split lot keeps its old share count and price, which both hides
+    /// part of the position and invents a capital loss.
+    #[must_use]
+    pub fn with_splits(mut self, splits: Vec<crate::corporate_action::SplitEvent>) -> Self {
+        self.splits = crate::corporate_action::normalize(splits);
+        self
+    }
+
+    /// Warnings produced by the most recent [`Self::process_trades`] call, in
+    /// the order the unmatched sales were encountered.
+    #[must_use]
+    pub fn warnings(&self) -> Vec<TaxWarning> {
+        self.warnings.borrow().clone()
     }
 
     pub fn process_trades(&self, transactions: &[Transaction]) -> Result<Vec<TaxReportEntry>> {
+        self.warnings.borrow_mut().clear();
         let mut trades: Vec<&Transaction> = transactions
             .iter()
             .filter(|t| t.r#type == TransactionType::Trade)
             .collect();
-        trades.sort_by_key(|t| t.date);
+        // Intra-day time is dropped upstream (only the date is kept), so order
+        // same-day trades deterministically: buys before sells, preserving source
+        // order otherwise. `sort_by` is stable, so this never reshuffles trades
+        // that already differ by date. Putting same-day buys first stops an
+        // accidental same-day sell from being processed before its covering buy
+        // (which would otherwise look like an uncovered sale).
+        trades.sort_by(|a, b| {
+            a.date
+                .cmp(&b.date)
+                .then_with(|| is_sell(a).cmp(&is_sell(b)))
+        });
 
         let mut by_symbol: BTreeMap<&str, Vec<&Transaction>> = BTreeMap::new();
         for t in &trades {
@@ -47,8 +115,9 @@ impl<'a> TaxCalculator<'a> {
         }
 
         let mut entries = Vec::new();
-        for txns in by_symbol.values() {
-            self.process_symbol(txns, &mut entries)?;
+        for (symbol, txns) in &by_symbol {
+            let splits = crate::corporate_action::for_symbol(&self.splits, symbol);
+            self.process_symbol(txns, &splits, &mut entries)?;
         }
         Ok(entries)
     }
@@ -56,11 +125,31 @@ impl<'a> TaxCalculator<'a> {
     fn process_symbol(
         &self,
         txns: &[&Transaction],
+        splits: &[&crate::corporate_action::SplitEvent],
         entries: &mut Vec<TaxReportEntry>,
     ) -> Result<()> {
         let mut inventory: VecDeque<Lot> = VecDeque::new();
+        let mut next_split = 0usize;
 
         for txn in txns {
+            // Replay any split that took effect on or before this trade. Only
+            // lots already held are adjusted: a trade dated on or after the
+            // split is already quoted in post-split terms.
+            while next_split < splits.len() && splits[next_split].date <= txn.date {
+                let (num, den) = (splits[next_split].numerator, splits[next_split].denominator);
+                for lot in &mut inventory {
+                    // Multiply before dividing: a reverse split's ratio (1/15)
+                    // has no exact decimal form, so folding it into a single
+                    // factor first would leave 0.999... shares at 29.999...
+                    // Then match IBKR's own 4-decimal share resolution, or the
+                    // repeating remainder shows up later as a phantom
+                    // fraction-of-a-share uncovered sale.
+                    lot.quantity = (lot.quantity * num / den).round_dp(SHARE_DP);
+                    lot.price = lot.price * den / num;
+                }
+                next_split += 1;
+            }
+
             if txn.quantity > Decimal::ZERO {
                 inventory.push_back(Lot {
                     date: txn.date,
@@ -72,20 +161,35 @@ impl<'a> TaxCalculator<'a> {
             }
 
             let mut remaining = txn.quantity.abs();
+            // Drop dust left behind by a split before it can masquerade as a
+            // missing lot.
+            inventory.retain(|l| l.quantity > QTY_EPSILON);
             let sale_date = txn.date;
             let sale_price = txn.price;
             let sale_currency = &txn.currency;
 
-            while remaining > Decimal::ZERO {
+            while remaining > QTY_EPSILON {
                 if inventory.is_empty() {
+                    // No matching purchase lot in the loaded data. Prefer IBKR's
+                    // own opening-lot basis (origTradePrice / origTradeDate from
+                    // the Flex report) when present; otherwise the cost basis is
+                    // unknown — record a loud warning instead of silently treating
+                    // the entire proceeds as a gain.
+                    let (purchase_date, purchase_price) = match (txn.open_date, txn.open_price) {
+                        (Some(d), Some(p)) => (d, p),
+                        _ => {
+                            self.warn_uncovered(&txn.symbol, sale_date, remaining);
+                            (sale_date, Decimal::ZERO)
+                        }
+                    };
                     entries.push(self.create_entry(
                         &txn.symbol,
                         remaining,
                         sale_date,
                         sale_price,
                         sale_currency,
-                        sale_date,
-                        Decimal::ZERO,
+                        purchase_date,
+                        purchase_price,
                     )?);
                     break;
                 }
@@ -116,6 +220,22 @@ impl<'a> TaxCalculator<'a> {
             }
         }
         Ok(())
+    }
+
+    fn warn_uncovered(&self, symbol: &str, sale_date: NaiveDate, quantity: Decimal) {
+        let message = format!(
+            "No purchase lot found for {quantity} {symbol} sold on {sale_date}: cost basis \
+             defaulted to 0, so the full sale is counted as a gain. This usually means the \
+             purchase history was not imported, the ticker was renamed/replaced, or the \
+             position was sold short. Import the full history for {symbol} and regenerate."
+        );
+        warn!(%symbol, %sale_date, %quantity, "uncovered sale: cost basis unknown, defaulted to 0");
+        self.warnings.borrow_mut().push(TaxWarning {
+            symbol: symbol.to_string(),
+            sale_date,
+            quantity,
+            message,
+        });
     }
 
     fn get_rate(&self, date: NaiveDate, currency: &Currency) -> Result<Decimal> {

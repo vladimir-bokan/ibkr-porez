@@ -120,14 +120,22 @@ fn write_section_deklarisano(w: &mut Writer<&mut Vec<u8>>, entries: &[TaxReportE
         cdata_elem(w, "ns1:NazivEmitenta", &e.ticker);
         text_elem(w, "ns1:DatumPrenosaHOV", &fmt_date(e.sale_date));
         text_elem(w, "ns1:BrojDokumentaOPrenosu", "1");
-        text_elem(w, "ns1:BrojPrenetihHOVInvesticionihJed", &fmt2(e.quantity));
+        text_elem(
+            w,
+            "ns1:BrojPrenetihHOVInvesticionihJed",
+            &fmt_qty(e.quantity),
+        );
         text_elem(w, "ns1:ProdajnaCena", &fmt2(e.sale_value_rsd));
 
         start(w, "ns1:Sticanje");
         text_elem(w, "ns1:DatumSticanja", &fmt_date(e.purchase_date));
         text_elem(w, "ns1:NabavnaCena", &fmt2(e.purchase_value_rsd));
         text_elem(w, "ns1:BrojDokumentaOSticanju", "1");
-        text_elem(w, "ns1:BrojStecenihHOVInvesticionihJed", &fmt2(e.quantity));
+        text_elem(
+            w,
+            "ns1:BrojStecenihHOVInvesticionihJed",
+            &fmt_qty(e.quantity),
+        );
         end(w, "ns1:Sticanje");
 
         let gain = e.capital_gain_rsd;
@@ -197,4 +205,50 @@ fn fmt_date(d: NaiveDate) -> String {
 
 fn fmt2(d: Decimal) -> String {
     format!("{d:.2}")
+}
+
+/// Share counts for fields 4.5 / 4.9.
+///
+/// IBKR trades fractional shares; the PPDG-3R form has no way to express one.
+/// ePorezi rounds whatever it is given and then rejects the field as *missing*
+/// when the result is zero, so anything under a whole share is declared as one
+/// unit. Only the count moves — `ProdajnaCena` and `NabavnaCena` stay exactly
+/// what was received and paid, so the capital gain and the tax are unchanged.
+/// Declaring one unit is also independent of the portal's rounding mode, which
+/// is not documented and differs at the 0.5 boundary.
+fn fmt_qty(d: Decimal) -> String {
+    if d > Decimal::ZERO && d < Decimal::ONE {
+        return "1.00".to_string();
+    }
+    fmt2(d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal_macros::dec;
+
+    /// ePorezi reported "Поље 4.5 број пренетих ХоВ/ИЈ је обавезно" for a real
+    /// 0.4003-share NVDA disposal: it rounds to zero and then calls the field
+    /// empty. Anything under one share has to go out as a whole unit.
+    #[test]
+    fn sub_share_quantities_become_one_unit() {
+        assert_eq!(fmt_qty(dec!(0.03)), "1.00");
+        assert_eq!(fmt_qty(dec!(0.20)), "1.00");
+        assert_eq!(fmt_qty(dec!(0.4003)), "1.00");
+        assert_eq!(fmt_qty(dec!(0.50)), "1.00");
+        assert_eq!(fmt_qty(dec!(0.97)), "1.00");
+    }
+
+    #[test]
+    fn whole_and_larger_quantities_are_untouched() {
+        assert_eq!(fmt_qty(dec!(1)), "1.00");
+        assert_eq!(fmt_qty(dec!(4.80)), "4.80");
+        assert_eq!(fmt_qty(dec!(96)), "96.00");
+    }
+
+    #[test]
+    fn zero_stays_zero() {
+        assert_eq!(fmt_qty(Decimal::ZERO), "0.00");
+    }
 }

@@ -11,6 +11,7 @@ use crate::models::{
 use crate::nbs::NBSClient;
 use crate::storage::Storage;
 use crate::tax::TaxCalculator;
+use crate::ticker_alias::TickerAliases;
 
 pub struct GainsReport {
     pub filename: String,
@@ -18,6 +19,10 @@ pub struct GainsReport {
     pub entries: Vec<TaxReportEntry>,
     pub period_start: NaiveDate,
     pub period_end: NaiveDate,
+    /// Human-readable warnings for sales in this period whose cost basis could
+    /// not be determined (defaulted to 0, overstating the gain). Empty in the
+    /// normal case.
+    pub warnings: Vec<String>,
 }
 
 impl GainsReport {
@@ -177,8 +182,9 @@ pub fn generate_gains_report(
     period_end: NaiveDate,
     force: bool,
 ) -> Result<GainsReport> {
-    let transactions = storage.load_transactions();
-    let calc = TaxCalculator::with_force(nbs, force);
+    let mut transactions = storage.load_transactions();
+    TickerAliases::load_default().apply(&mut transactions);
+    let calc = TaxCalculator::with_force(nbs, force).with_splits(storage.load_splits());
     let all_entries = calc.process_trades(&transactions)?;
 
     let entries: Vec<TaxReportEntry> = all_entries
@@ -189,6 +195,13 @@ pub fn generate_gains_report(
     if entries.is_empty() {
         bail!("no taxable sales in period {period_start} to {period_end}");
     }
+
+    let warnings: Vec<String> = calc
+        .warnings()
+        .into_iter()
+        .filter(|w| w.sale_date >= period_start && w.sale_date <= period_end)
+        .map(|w| w.message)
+        .collect();
 
     let half = if period_end.month() <= 6 { 1 } else { 2 };
     let year = period_end.year();
@@ -202,6 +215,7 @@ pub fn generate_gains_report(
         entries,
         period_start,
         period_end,
+        warnings,
     })
 }
 

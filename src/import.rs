@@ -26,8 +26,14 @@ pub fn import_from_reader<R: Read>(
         .context("failed to read input")?;
 
     let cursor = std::io::Cursor::new(buf);
-    let transactions =
-        ibkr_csv::parse_csv_activity(BufReader::new(cursor)).context("failed to parse CSV")?;
+    let parsed =
+        ibkr_csv::parse_csv_statement(BufReader::new(cursor)).context("failed to parse CSV")?;
+    let transactions = parsed.transactions;
+
+    let split_count = storage.save_splits(&parsed.splits)?;
+    if split_count > 0 {
+        info!(added = split_count, "imported share splits");
+    }
 
     let transaction_count = transactions.len();
     let (inserted, updated) = storage.save_transactions(&transactions)?;

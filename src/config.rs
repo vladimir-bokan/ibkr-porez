@@ -184,6 +184,17 @@ pub fn validate_config(config: &UserConfig) -> Vec<ConfigIssue> {
     issues
 }
 
+/// The subset of [`validate_config`] that a declaration XML actually needs.
+/// The IBKR credentials only matter for fetching, so generating from an
+/// already-imported CSV must not be blocked on them.
+#[must_use]
+pub fn validate_taxpayer(config: &UserConfig) -> Vec<ConfigIssue> {
+    validate_config(config)
+        .into_iter()
+        .filter(|i| !matches!(i.field, "ibkr_token" | "ibkr_query_id"))
+        .collect()
+}
+
 #[must_use]
 pub fn format_config_issues(issues: &[ConfigIssue]) -> String {
     let mut lines = vec!["Configuration errors:".to_string()];
@@ -365,5 +376,32 @@ mod tests {
         std::fs::write(tmp.path(), "not json").unwrap();
         let cfg = load_config_from(tmp.path());
         assert_eq!(cfg, UserConfig::default());
+    }
+
+    #[test]
+    fn validate_taxpayer_ignores_ibkr_credentials() {
+        let mut cfg = full_config();
+        cfg.ibkr_token = String::new();
+        cfg.ibkr_query_id = String::new();
+
+        assert!(
+            validate_config(&cfg)
+                .iter()
+                .any(|i| i.field == "ibkr_token"),
+            "a sync still needs the token"
+        );
+        assert!(
+            validate_taxpayer(&cfg).is_empty(),
+            "generating from stored data must not require IBKR credentials"
+        );
+    }
+
+    #[test]
+    fn validate_taxpayer_still_catches_missing_taxpayer_fields() {
+        let mut cfg = full_config();
+        cfg.personal_id = String::new();
+        let issues = validate_taxpayer(&cfg);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].field, "personal_id");
     }
 }

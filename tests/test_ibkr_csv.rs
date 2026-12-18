@@ -31,12 +31,15 @@ fn test_parse_csv_trades() {
         .collect();
     assert_eq!(trades.len(), 2);
 
+    // Prices carry the commission, as IBKR's own Closed Lot basis does:
+    // the fixture's AAPL row is 10 @ 150 with a 1.00 fee, MSFT 100 @ 300
+    // with 2.00. `amount` is the net cash and feeds no gains calculation.
     let aapl = &trades[0];
     assert_eq!(aapl.transaction_id, "csv-XML_AAPL_BUY_1");
     assert_eq!(aapl.symbol, "AAPL");
     assert_eq!(aapl.quantity, dec!(10));
-    assert_eq!(aapl.price, dec!(150));
-    assert_eq!(aapl.amount, dec!(1500));
+    assert_eq!(aapl.price, dec!(150.10));
+    assert_eq!(aapl.amount, dec!(1499));
     assert_eq!(aapl.currency, Currency::USD);
     assert_eq!(aapl.date, NaiveDate::from_ymd_opt(2023, 1, 1).unwrap());
 
@@ -44,8 +47,8 @@ fn test_parse_csv_trades() {
     assert_eq!(msft.transaction_id, "csv-MSFT_ONLY_CSV");
     assert_eq!(msft.symbol, "MSFT");
     assert_eq!(msft.quantity, dec!(100));
-    assert_eq!(msft.price, dec!(300));
-    assert_eq!(msft.amount, dec!(30000));
+    assert_eq!(msft.price, dec!(300.02));
+    assert_eq!(msft.amount, dec!(29998));
 }
 
 #[test]
@@ -79,6 +82,44 @@ fn test_parse_csv_withholding_tax() {
     assert_eq!(wht.len(), 1);
     assert_eq!(wht[0].transaction_id, "csv-XML_TAX_KO");
     assert_eq!(wht[0].amount, dec!(-7.5));
+}
+
+/// Real IBKR statements omit the `Symbol` column from the income sections
+/// entirely — the issuer only appears inside the description. Left as
+/// "UNKNOWN", `report_income` would group unrelated issuers paid on the same
+/// day into a single PP OPO declaration.
+#[test]
+fn dividend_symbol_recovered_from_description_when_column_absent() {
+    let csv = "\
+\"Dividends\",\"Header\",\"Data\",\"Currency\",\"Date\",\"Amount\",\"Description\"\n\
+\"Dividends\",\"Data\",\"Data\",\"USD\",\"2024-07-12\",\"2\",\"BABA(US01609W1027) Cash Dividend USD 1.00 per Share (Ordinary Dividend)\"\n\
+\"Withholding Tax\",\"Header\",\"Data\",\"Currency\",\"Date\",\"Amount\",\"Description\"\n\
+\"Withholding Tax\",\"Data\",\"Data\",\"USD\",\"2024-09-16\",\"-1.5\",\"GOOG(US02079K1079) Cash Dividend USD 0.20 per Share - US Tax\"\n";
+
+    let txns = parse_csv_activity(csv.as_bytes()).unwrap();
+    let div = txns
+        .iter()
+        .find(|t| t.r#type == TransactionType::Dividend)
+        .unwrap();
+    assert_eq!(div.symbol, "BABA");
+
+    let wht = txns
+        .iter()
+        .find(|t| t.r#type == TransactionType::WithholdingTax)
+        .unwrap();
+    assert_eq!(wht.symbol, "GOOG");
+}
+
+/// An explicit `Symbol` column still wins over the description.
+#[test]
+fn dividend_symbol_column_takes_precedence() {
+    let content = fixture("complex_activity.csv");
+    let txns = parse_csv_activity(content.as_bytes()).unwrap();
+    let div = txns
+        .iter()
+        .find(|t| t.r#type == TransactionType::Dividend)
+        .unwrap();
+    assert_eq!(div.symbol, "KO", "description says only 'Dividend Payment'");
 }
 
 // ---------------------------------------------------------------------------

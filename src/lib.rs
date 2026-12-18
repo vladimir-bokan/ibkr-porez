@@ -1,6 +1,7 @@
 #![allow(clippy::missing_errors_doc)]
 
 pub mod config;
+pub mod corporate_action;
 pub mod declaration_gains_xml;
 pub mod declaration_income_xml;
 pub mod declaration_manager;
@@ -23,6 +24,7 @@ pub mod storage;
 pub mod storage_flex;
 pub mod sync;
 pub mod tax;
+pub mod ticker_alias;
 
 #[cfg(feature = "gui")]
 #[allow(clippy::missing_panics_doc, clippy::must_use_candidate)]

@@ -72,7 +72,7 @@ impl<'a> ShowStatistics<'a> {
             });
         }
 
-        let tax_calc = TaxCalculator::new(self.nbs);
+        let tax_calc = TaxCalculator::new(self.nbs).with_splits(self.storage.load_splits());
         let sales_entries = tax_calc.process_trades(&transactions)?;
 
         let (parsed_year, parsed_month) = parse_month(month)?;

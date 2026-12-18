@@ -130,6 +130,33 @@ enum Commands {
     },
     /// List recognized capital-loss carryforward vintages
     Carryforward,
+    /// Record a capital loss recognised before this app kept the books
+    CarryforwardAdd {
+        /// Recognised loss in RSD
+        #[arg(short, long)]
+        amount: rust_decimal::Decimal,
+        /// Last day of the period the loss arose in -- sets the origin tax year
+        #[arg(short = 'e', long)]
+        period_end: NaiveDate,
+        #[arg(short = 's', long)]
+        period_start: Option<NaiveDate>,
+        /// Last tax year it may be used in (default: origin year + 5)
+        #[arg(long)]
+        expires: Option<i32>,
+        /// Tax office decision number
+        #[arg(short, long)]
+        reference: Option<String>,
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(short, long)]
+        notes: Option<String>,
+    },
+    /// Generate declarations for every past period the stored transactions cover
+    Backfill {
+        /// Generate income even where no foreign withholding tax was recorded
+        #[arg(long)]
+        force: bool,
+    },
     /// Export declaration XML and attachments
     Export {
         declaration_id: String,
@@ -218,6 +245,24 @@ fn main() {
             paid,
         ),
         Some(Commands::Carryforward) => cli::carryforward::run(),
+        Some(Commands::CarryforwardAdd {
+            amount,
+            period_end,
+            period_start,
+            expires,
+            reference,
+            id,
+            notes,
+        }) => cli::carryforward::add(
+            amount,
+            period_end,
+            period_start,
+            expires,
+            reference,
+            id,
+            notes,
+        ),
+        Some(Commands::Backfill { force }) => cli::backfill::run(force),
         Some(Commands::Export {
             declaration_id,
             output,
