@@ -12,6 +12,7 @@ use crate::models::{
 use crate::nbs::NBSClient;
 use crate::storage::Storage;
 use crate::tax::TaxCalculator;
+use crate::ticker_alias::TickerAliases;
 
 pub struct GainsReport {
     pub filename: String,
@@ -19,6 +20,10 @@ pub struct GainsReport {
     pub entries: Vec<TaxReportEntry>,
     pub period_start: NaiveDate,
     pub period_end: NaiveDate,
+    /// Human-readable warnings for sales in this period whose cost basis could
+    /// not be determined (defaulted to 0, overstating the gain). Empty in the
+    /// normal case.
+    pub warnings: Vec<String>,
     pub carryforward: CarryforwardApplication,
     pub prior_losses: Vec<PriorRecognizedLoss>,
 }
@@ -64,6 +69,10 @@ impl GainsReport {
         m.insert("calculated_tax_rsd".into(), format!("{tax:.2}").into());
         m.insert("estimated_tax_rsd".into(), format!("{tax:.2}").into());
         m.insert("foreign_tax_paid_rsd".into(), "0.00".into());
+        // Persisted so the uncovered-sale warnings survive past report generation.
+        if !self.warnings.is_empty() {
+            m.insert("warnings".into(), self.warnings.clone().into());
+        }
         m
     }
 }
@@ -222,8 +231,8 @@ pub fn generate_gains_report(
     period_end: NaiveDate,
     force: bool,
 ) -> Result<GainsReport> {
-    let transactions = storage.load_transactions();
-    let calc = TaxCalculator::with_force(nbs, force);
+    let (transactions, splits) = TickerAliases::load_default().load_fifo_inputs(storage);
+    let calc = TaxCalculator::with_force(nbs, force).with_splits(splits);
     let all_entries = calc.process_trades(&transactions)?;
 
     let entries: Vec<TaxReportEntry> = all_entries
@@ -234,6 +243,13 @@ pub fn generate_gains_report(
     if entries.is_empty() {
         bail!("no taxable sales in period {period_start} to {period_end}");
     }
+
+    let warnings: Vec<String> = calc
+        .warnings()
+        .into_iter()
+        .filter(|w| w.sale_date >= period_start && w.sale_date <= period_end)
+        .map(|w| w.message)
+        .collect();
 
     let half = if period_end.month() <= 6 { 1 } else { 2 };
     let year = period_end.year();
@@ -259,6 +275,7 @@ pub fn generate_gains_report(
         entries,
         period_start,
         period_end,
+        warnings,
         carryforward,
         prior_losses,
     })
@@ -266,4 +283,37 @@ pub fn generate_gains_report(
 
 fn fmt_date(d: NaiveDate) -> String {
     d.format("%Y-%m-%d").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metadata_persists_warnings_only_when_present() {
+        let d = NaiveDate::from_ymd_opt(2024, 1, 1).unwrap();
+        let mut r = GainsReport {
+            filename: String::new(),
+            xml_content: String::new(),
+            entries: Vec::new(),
+            period_start: d,
+            period_end: d,
+            warnings: Vec::new(),
+            carryforward: CarryforwardApplication {
+                opening_carryforward_rsd: Decimal::ZERO,
+                carryforward_used_rsd: Decimal::ZERO,
+                closing_carryforward_rsd: Decimal::ZERO,
+                adjusted_tax_base_rsd: Decimal::ZERO,
+                estimated_tax_rsd: Decimal::ZERO,
+                sources: Vec::new(),
+            },
+            prior_losses: Vec::new(),
+        };
+        assert!(!r.metadata().contains_key("warnings"));
+        r.warnings = vec!["NVDA: 5 uncovered".into()];
+        assert_eq!(
+            r.metadata()["warnings"],
+            serde_json::json!(["NVDA: 5 uncovered"])
+        );
+    }
 }

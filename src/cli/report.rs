@@ -100,6 +100,20 @@ fn run_gains(
     println!("{}", tables::render_gains_table(&report.entries));
     output::bold(&format!("Total Entries: {}", report.entries.len()));
 
+    if !report.warnings.is_empty() {
+        println!();
+        output::attention(
+            "WARNING: some sales could not be matched to a purchase (cost basis = 0):",
+        );
+        for w in &report.warnings {
+            output::warning(&format!("  - {w}"));
+        }
+        output::attention(
+            "These entries OVERSTATE your gain. Import the full purchase history \
+             (and check for renamed/replaced tickers) before filing.",
+        );
+    }
+
     let cf_app = &report.carryforward;
     println!();
     output::bold(&format!(

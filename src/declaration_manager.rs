@@ -367,19 +367,7 @@ impl<'a> DeclarationManager<'a> {
     /// assessed > `tax_due` > default(1.00).
     #[must_use]
     pub fn tax_due_rsd(&self, decl: &Declaration) -> Decimal {
-        if let Some(v) = decl.metadata.get("assessed_tax_due_rsd")
-            && let Some(s) = v.as_str()
-            && let Ok(d) = Decimal::from_str(s)
-        {
-            return d;
-        }
-        if let Some(v) = decl.metadata.get("tax_due_rsd")
-            && let Some(s) = v.as_str()
-            && let Ok(d) = Decimal::from_str(s)
-        {
-            return d;
-        }
-        Decimal::ONE
+        decl.tax_rsd().unwrap_or(Decimal::ONE)
     }
 
     #[must_use]

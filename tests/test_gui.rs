@@ -1087,7 +1087,7 @@ fn poll_sync_error_network_shows_friendly_message() {
 }
 
 #[test]
-fn poll_sync_error_fatal_shows_raw_message() {
+fn poll_sync_error_fatal_shows_actionable_message() {
     let (mut app, _tmp) = app_with_decls(Vec::new());
     let (tx, rx) = mpsc::channel();
     app.bg_receiver = Some(rx);
@@ -1102,8 +1102,23 @@ fn poll_sync_error_fatal_shows_raw_message() {
     let (_, msg) = app.last_sync_issue.as_ref().unwrap();
     assert_eq!(
         msg,
-        "IBKR API Error 1012: Token has expired \u{2014} next automatic sync: tomorrow; click \"Sync now\" to try again sooner."
+        "Flex token expired \u{2014} make a new one \u{2014} next automatic sync: tomorrow; click \"Sync now\" to try again sooner."
     );
+}
+
+#[test]
+fn poll_sync_error_unrecognised_keeps_the_original_text() {
+    let (mut app, _tmp) = app_with_decls(Vec::new());
+    let (tx, rx) = mpsc::channel();
+    app.bg_receiver = Some(rx);
+    app.bg_busy = true;
+
+    tx.send(BackgroundResult::SyncDone(Err("disk on fire".into())))
+        .unwrap();
+    app.poll_background();
+
+    let (_, msg) = app.last_sync_issue.as_ref().unwrap();
+    assert!(msg.starts_with("disk on fire"), "{msg}");
 }
 
 #[test]

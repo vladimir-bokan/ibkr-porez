@@ -3,7 +3,7 @@ use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::str::FromStr;
-use tracing::debug;
+use tracing::{debug, warn};
 
 use crate::models::{Currency, Transaction, TransactionType};
 
@@ -209,11 +209,20 @@ pub fn parse_flex_report(xml: &str) -> Result<Vec<Transaction>> {
         quick_xml::de::from_str(xml).context("Failed to parse Flex Query XML")?;
 
     let mut transactions = Vec::new();
+    let mut skipped = 0usize;
+    let mut slash_dated: Option<String> = None;
     for stmt in &response.flex_statements.statements {
         if let Some(trades) = &stmt.trades {
             for trade in &trades.items {
                 if let Some(t) = convert_trade(trade) {
                     transactions.push(t);
+                } else {
+                    skipped += 1;
+                    if let Some(d) = trade.trade_date.as_deref()
+                        && is_slash_dated(d)
+                    {
+                        slash_dated.get_or_insert_with(|| d.to_string());
+                    }
                 }
             }
         }
@@ -221,9 +230,37 @@ pub fn parse_flex_report(xml: &str) -> Result<Vec<Transaction>> {
             for ct in &cash.items {
                 if let Some(t) = convert_cash_transaction(ct) {
                     transactions.push(t);
+                } else {
+                    skipped += 1;
+                    if let Some(d) = ct.date_time.as_deref()
+                        && is_slash_dated(d)
+                    {
+                        slash_dated.get_or_insert_with(|| d.to_string());
+                    }
                 }
             }
         }
+    }
+
+    // A report whose rows all fall out is indistinguishable from an empty
+    // one to the caller, which is how 23 trades once vanished into a
+    // successful-looking import.
+    if let Some(sample) = slash_dated {
+        bail!(
+            "Flex Query uses an unsupported date format ({sample}). \
+             Set the query's Date Format to yyyyMMdd in IBKR \
+             (Flex Queries -> edit the query -> Delivery Configuration) \
+             and run it again. Slash formats are ambiguous -- 05/09 is \
+             either 5 September or 9 May depending on the setting -- so \
+             they are refused rather than guessed."
+        );
+    }
+    if skipped > 0 {
+        warn!(
+            skipped,
+            kept = transactions.len(),
+            "skipped unparseable Flex rows"
+        );
     }
 
     debug!(
@@ -242,6 +279,18 @@ fn parse_ibkr_date(s: &str) -> Option<NaiveDate> {
     }
 }
 
+/// `true` for a date IBKR wrote in one of its slash formats.
+///
+/// Deliberately *not* parsed: `05/09/2026` is 5 September under `dd/MM/yyyy`
+/// and 9 May under `MM/dd/yyyy`, and a Flex query can be configured either
+/// way. Guessing would silently file the wrong dates, so the report is
+/// rejected with an instruction instead.
+fn is_slash_dated(s: &str) -> bool {
+    let clean = s.split(';').next().unwrap_or(s);
+    let parts: Vec<&str> = clean.split('/').collect();
+    parts.len() == 3 && parts.iter().all(|p| p.parse::<u32>().is_ok())
+}
+
 fn convert_trade(el: &XmlTrade) -> Option<Transaction> {
     let symbol = non_empty(el.symbol.as_ref())?;
     let currency_str = non_empty(el.currency.as_ref())?;
@@ -253,7 +302,15 @@ fn convert_trade(el: &XmlTrade) -> Option<Transaction> {
     let date = parse_ibkr_date(date_str)?;
     let currency = Currency::from_code(currency_str)?;
     let quantity = Decimal::from_str(quantity_str).ok()?;
-    let price = Decimal::from_str(price_str).ok()?;
+    let raw_price = Decimal::from_str(price_str).ok()?;
+    let commission = el
+        .ibkr_commission
+        .as_deref()
+        .and_then(|s| Decimal::from_str(s).ok())
+        .unwrap_or_default();
+    // Same basis rule as the CSV path, so a declaration does not change
+    // depending on which route the data came in by.
+    let price = crate::ibkr_csv::with_commission(raw_price, quantity, commission);
 
     let amount_str = el
         .fifo_pnl_realized
@@ -400,6 +457,10 @@ struct XmlTrade {
     fifo_pnl_realized: Option<String>,
     #[serde(rename = "@proceeds")]
     proceeds: Option<String>,
+    /// Only present when the Flex query selects it; absent means the trade
+    /// price is used unadjusted, exactly as before.
+    #[serde(rename = "@ibkrCommission")]
+    ibkr_commission: Option<String>,
     #[serde(rename = "@origTradeDate")]
     orig_trade_date: Option<String>,
     #[serde(rename = "@origTradePrice")]
@@ -456,6 +517,53 @@ mod tests {
         );
     }
 
+    /// A slash-dated report must be refused, not silently emptied: every row
+    /// carries the same unparseable date, so the caller would otherwise see a
+    /// successful import of zero transactions.
+    #[test]
+    fn slash_dated_report_is_refused_with_instructions() {
+        let xml = r#"<FlexQueryResponse>
+          <FlexStatements>
+            <FlexStatement>
+              <Trades>
+                <Trade symbol="ASTS" currency="USD" quantity="-5" tradePrice="62.43"
+                       tradeDate="17/09/2026" tradeID="T1" />
+              </Trades>
+            </FlexStatement>
+          </FlexStatements>
+        </FlexQueryResponse>"#;
+        let err = parse_flex_report(xml).unwrap_err().to_string();
+        assert!(
+            err.contains("17/09/2026"),
+            "names the offending value: {err}"
+        );
+        assert!(err.contains("yyyyMMdd"), "says how to fix it: {err}");
+    }
+
+    #[test]
+    fn supported_date_formats_still_parse() {
+        let xml = r#"<FlexQueryResponse>
+          <FlexStatements>
+            <FlexStatement>
+              <Trades>
+                <Trade symbol="AAPL" currency="USD" quantity="10" tradePrice="150.00"
+                       tradeDate="20250109" tradeID="T1" />
+              </Trades>
+            </FlexStatement>
+          </FlexStatements>
+        </FlexQueryResponse>"#;
+        assert_eq!(parse_flex_report(xml).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn is_slash_dated_only_matches_numeric_triples() {
+        assert!(is_slash_dated("17/09/2026"));
+        assert!(is_slash_dated("17/09/2026;190757"));
+        assert!(!is_slash_dated("20260917"));
+        assert!(!is_slash_dated("2026-09-17"));
+        assert!(!is_slash_dated("n/a/x"));
+    }
+
     #[test]
     fn parse_ibkr_date_invalid() {
         assert!(parse_ibkr_date("not-a-date").is_none());
@@ -472,6 +580,7 @@ mod tests {
     #[test]
     fn convert_trade_minimal() {
         let trade = XmlTrade {
+            ibkr_commission: None,
             symbol: Some("AAPL".into()),
             currency: Some("USD".into()),
             quantity: Some("10".into()),
@@ -489,9 +598,65 @@ mod tests {
         assert_eq!(tx.amount, Decimal::ZERO);
     }
 
+    /// The Flex query may or may not select `ibkrCommission`. When it does,
+    /// the basis must match what the CSV path produces for the same trade,
+    /// so a declaration does not depend on the route the data came in by.
+    #[test]
+    fn convert_trade_folds_commission_into_price() {
+        let mut trade = XmlTrade {
+            ibkr_commission: Some("-1.00".into()),
+            symbol: Some("AAPL".into()),
+            currency: Some("USD".into()),
+            quantity: Some("2".into()),
+            trade_price: Some("194.38".into()),
+            trade_date: Some("20240604".into()),
+            trade_id: Some("T1".into()),
+            fifo_pnl_realized: None,
+            proceeds: None,
+            orig_trade_date: None,
+            orig_trade_price: None,
+            description: None,
+        };
+        let tx = convert_trade(&trade).unwrap();
+        assert_eq!(
+            tx.price,
+            Decimal::from_str("194.88").unwrap(),
+            "same basis IBKR prints in its Closed Lot rows"
+        );
+
+        // A sale nets less per share.
+        trade.quantity = Some("-2".into());
+        let tx = convert_trade(&trade).unwrap();
+        assert_eq!(tx.price, Decimal::from_str("193.88").unwrap());
+    }
+
+    /// Queries without the commission column keep the old behaviour exactly.
+    #[test]
+    fn convert_trade_without_commission_is_unchanged() {
+        let trade = XmlTrade {
+            ibkr_commission: None,
+            symbol: Some("AAPL".into()),
+            currency: Some("USD".into()),
+            quantity: Some("2".into()),
+            trade_price: Some("194.38".into()),
+            trade_date: Some("20240604".into()),
+            trade_id: Some("T1".into()),
+            fifo_pnl_realized: None,
+            proceeds: None,
+            orig_trade_date: None,
+            orig_trade_price: None,
+            description: None,
+        };
+        assert_eq!(
+            convert_trade(&trade).unwrap().price,
+            Decimal::from_str("194.38").unwrap()
+        );
+    }
+
     #[test]
     fn convert_trade_missing_symbol() {
         let trade = XmlTrade {
+            ibkr_commission: None,
             symbol: None,
             currency: Some("USD".into()),
             quantity: Some("10".into()),

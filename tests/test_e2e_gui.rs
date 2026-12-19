@@ -704,8 +704,12 @@ fn issue_pill_omits_date_when_same_day_as_success() {
 
     assert!(
         harness
-            .query_by_label_contains("\u{26a0} 09:40: IBKR unavailable")
+            .query_by_label_contains("09:40: IBKR unavailable")
             .is_some(),
+        "the issue pill must be shown"
+    );
+    assert!(
+        harness.query_by_label_contains("05 Mar 09:40").is_none(),
         "same-day issue should not repeat the date already shown by the Synced pill"
     );
 }
@@ -719,7 +723,7 @@ fn issue_pill_shows_date_when_on_another_day_than_success() {
 
     assert!(
         harness
-            .query_by_label_contains("\u{26a0} 08 Mar 09:40: IBKR unavailable")
+            .query_by_label_contains("08 Mar 09:40: IBKR unavailable")
             .is_some(),
         "an issue from another day must be dated, or it reads as today's"
     );

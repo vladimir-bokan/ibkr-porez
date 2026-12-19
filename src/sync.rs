@@ -12,8 +12,10 @@ use crate::holidays::{HolidayCalendar, HolidayError};
 use crate::ibkr_flex::IBKRClient;
 use crate::models::CarryforwardSource;
 #[cfg(test)]
-use crate::models::{CarryforwardVintage, Currency, Transaction, TransactionType};
-use crate::models::{Declaration, DeclarationStatus, DeclarationType, UserConfig};
+use crate::models::{CarryforwardVintage, Currency};
+use crate::models::{
+    Declaration, DeclarationStatus, DeclarationType, Transaction, TransactionType, UserConfig,
+};
 use crate::nbs::NBSClient;
 use crate::report_gains::generate_gains_report;
 use crate::report_income::{
@@ -109,6 +111,253 @@ pub fn run_sync_from_file(
     let xml =
         std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     run_sync_from_xml(&xml, storage, nbs, config, holidays, options)
+}
+
+/// What happened for one period during a [`backfill`].
+#[derive(Debug, Clone)]
+pub struct PeriodOutcome {
+    /// `"2024H2"` for a half-year of gains, `"PP-OPO"` for the income pass,
+    /// `"VOO 2024-07-12"` for one income group that failed.
+    pub label: String,
+    pub created: usize,
+    /// Set when the period produced nothing for a benign reason.
+    pub skipped: Option<String>,
+    /// Set when the period failed. Never aborts the rest of the run.
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct BackfillResult {
+    pub periods: Vec<PeriodOutcome>,
+    pub created_declarations: Vec<Declaration>,
+}
+
+impl BackfillResult {
+    #[must_use]
+    pub fn created_count(&self) -> usize {
+        self.created_declarations.len()
+    }
+
+    #[must_use]
+    pub fn errors(&self) -> Vec<&PeriodOutcome> {
+        self.periods.iter().filter(|p| p.error.is_some()).collect()
+    }
+}
+
+/// The date that makes [`determine_gains_period`] return the half-year that
+/// contains `d` — i.e. the first day of the following half-year.
+fn probe_after_half(d: NaiveDate) -> NaiveDate {
+    if d.month() < 7 {
+        NaiveDate::from_ymd_opt(d.year(), 7, 1).unwrap()
+    } else {
+        NaiveDate::from_ymd_opt(d.year() + 1, 1, 1).unwrap()
+    }
+}
+
+fn half_label(period_end: NaiveDate) -> String {
+    let half = if period_end.month() <= 6 { 1 } else { 2 };
+    format!("{}H{half}", period_end.year())
+}
+
+/// Half-year probe dates, ascending, one per completed half-year from
+/// `start` up to `end_limit`. Shared by [`backfill`] and [`backfill_plan`]
+/// so the dialog can never promise a different set than the run produces.
+fn gains_probes(start: NaiveDate, end_limit: NaiveDate) -> Vec<NaiveDate> {
+    let mut probes = Vec::new();
+    let mut probe = probe_after_half(start);
+    while probe <= end_limit {
+        probes.push(probe);
+        probe = probe_after_half(probe);
+    }
+    probes
+}
+
+/// The distinct dates carrying dividend or interest income, ascending.
+fn income_days(
+    transactions: &[Transaction],
+    start: NaiveDate,
+    end_limit: NaiveDate,
+) -> Vec<NaiveDate> {
+    let mut days: Vec<NaiveDate> = transactions
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.r#type,
+                TransactionType::Dividend | TransactionType::Interest
+            ) && t.date >= start
+                && t.date <= end_limit
+        })
+        .map(|t| t.date)
+        .collect();
+    days.sort_unstable();
+    days.dedup();
+    days
+}
+
+/// What a [`backfill`] would attempt, without writing anything.
+#[derive(Debug, Default)]
+pub struct BackfillPlan {
+    pub gains_periods: Vec<String>,
+    pub income_days: usize,
+    pub first_transaction: Option<NaiveDate>,
+}
+
+#[must_use]
+pub fn backfill_plan(storage: &Storage) -> BackfillPlan {
+    let transactions = storage.load_transactions();
+    let Some(start) = transactions.iter().map(|t| t.date).min() else {
+        return BackfillPlan::default();
+    };
+    let end_limit = Local::now().date_naive() - Duration::days(1);
+
+    BackfillPlan {
+        gains_periods: gains_probes(start, end_limit)
+            .into_iter()
+            .map(|p| half_label(determine_gains_period(p).1))
+            .collect(),
+        income_days: income_days(&transactions, start, end_limit).len(),
+        first_transaction: Some(start),
+    }
+}
+
+/// Generate declarations for *every* past period covered by the transactions
+/// on disk, oldest first.
+///
+/// A normal sync only ever covers the last completed half-year plus a short
+/// income lookback, because it assumes it runs daily. Someone who imports
+/// years of history at once needs the periods in between as well.
+///
+/// Ascending order is deliberate: generation *consumes* capital-loss
+/// carryforward FIFO by origin period, so running newest-first would draw a
+/// vintage into the wrong declaration.
+///
+/// Per-period failures are collected, never fatal — each declaration is
+/// already persisted independently, so aborting halfway would leave the
+/// writes in place but throw away the report of what happened.
+pub fn backfill(
+    storage: &Storage,
+    nbs: &NBSClient,
+    config: &UserConfig,
+    holidays: &HolidayCalendar,
+    options: &SyncOptions,
+    from: Option<NaiveDate>,
+) -> Result<BackfillResult> {
+    let issues = config::validate_taxpayer(config);
+    if !issues.is_empty() {
+        bail!("{}", config::format_config_issues(&issues));
+    }
+
+    let transactions = storage.load_transactions();
+    if transactions.is_empty() {
+        bail!("no transactions on disk -- import a CSV or sync first");
+    }
+
+    let output_dir = config::get_effective_output_dir_path(config);
+    std::fs::create_dir_all(&output_dir)?;
+
+    let end_limit = Local::now().date_naive() - Duration::days(1);
+    let start = from
+        .or_else(|| transactions.iter().map(|t| t.date).min())
+        .unwrap_or(end_limit);
+
+    let mut result = BackfillResult::default();
+
+    // ── capital gains: one completed half-year at a time ─────
+    for probe in gains_probes(start, end_limit) {
+        let (_, period_end) = determine_gains_period(probe);
+        let label = half_label(period_end);
+        match generate_and_save_gains(storage, nbs, config, holidays, probe, &output_dir, options) {
+            Ok(decls) => {
+                let created = decls.len();
+                result.created_declarations.extend(decls);
+                result.periods.push(PeriodOutcome {
+                    label,
+                    created,
+                    skipped: (created == 0).then(|| "already generated".to_string()),
+                    error: None,
+                });
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                let benign = msg.contains("no taxable sales");
+                result.periods.push(PeriodOutcome {
+                    label,
+                    created: 0,
+                    skipped: benign.then(|| "no taxable sales".to_string()),
+                    error: (!benign).then(|| format!("{e:#}")),
+                });
+            }
+        }
+    }
+
+    // ── income: one pass over the whole span. Each group is decided on its
+    // own, so one failed group does not stop the others. The pass runs with
+    // the real today: a group without withholding tax waits only
+    // `WHT_WAIT_DAYS` after its own date, and then gets a zero credit.
+    //
+    // Backfill writes no watermark. A group that fails here stays undeclared,
+    // so the next sync or backfill that covers its date tries it again.
+    let (sync_scan_start, _, _) = determine_income_period(end_limit, &SyncOptions::default());
+    let window = IncomeWindow {
+        scan_start: start.min(sync_scan_start),
+        creation_start: start,
+        amend_start: sync_scan_start,
+        end: end_limit,
+    };
+    match generate_and_save_income_in(
+        storage,
+        nbs,
+        config,
+        holidays,
+        &window,
+        &output_dir,
+        options.force,
+    ) {
+        Ok(income) => {
+            let created = income.created.len();
+            result.created_declarations.extend(income.created);
+            result.periods.push(PeriodOutcome {
+                label: "PP-OPO".to_string(),
+                created,
+                skipped: (created == 0).then(|| "nothing new".to_string()),
+                error: None,
+            });
+            for (label, error) in income.failed {
+                result.periods.push(PeriodOutcome {
+                    label,
+                    created: 0,
+                    skipped: None,
+                    error: Some(error),
+                });
+            }
+        }
+        Err(e) => result.periods.push(PeriodOutcome {
+            label: "PP-OPO".to_string(),
+            created: 0,
+            skipped: None,
+            error: Some(format!("{e:#}")),
+        }),
+    }
+
+    Ok(result)
+}
+
+/// The post-fetch half of a sync: build declarations from the transactions
+/// already in storage. Used when the data arrived via CSV import or a Flex
+/// XML file rather than the IBKR API, so it validates the taxpayer fields
+/// but not the IBKR credentials.
+pub fn generate_from_stored(
+    storage: &Storage,
+    nbs: &NBSClient,
+    config: &UserConfig,
+    holidays: &HolidayCalendar,
+    options: &SyncOptions,
+) -> Result<SyncResult> {
+    let issues = config::validate_taxpayer(config);
+    if !issues.is_empty() {
+        bail!("{}", config::format_config_issues(&issues));
+    }
+    generate_declarations(storage, nbs, config, holidays, options)
 }
 
 fn generate_declarations(
@@ -299,8 +548,24 @@ fn generate_and_save_gains(
 struct IncomeOutcome {
     created: Vec<Declaration>,
     notices: Vec<String>,
+    /// `(group label, error)` for each group that could not be rendered.
+    /// These are also in `notices`.
+    failed: Vec<(String, String)>,
     /// Nothing created and nothing to report.
     empty: bool,
+}
+
+/// The dates one income run works over.
+struct IncomeWindow {
+    /// Transactions are read from this date.
+    scan_start: NaiveDate,
+    /// A group without a declaration is declared only from this date.
+    creation_start: NaiveDate,
+    /// A declared group is amended only from this date. A sync sets it to
+    /// `scan_start`. A backfill creates declarations further back than a sync
+    /// does, but it does not amend a declaration that a sync leaves alone.
+    amend_start: NaiveDate,
+    end: NaiveDate,
 }
 
 fn generate_and_save_income(
@@ -312,23 +577,55 @@ fn generate_and_save_income(
     output_dir: &Path,
     options: &SyncOptions,
 ) -> Result<IncomeOutcome> {
-    let (scan_start, creation_start, income_end) = determine_income_period(end_period, options);
+    let (scan_start, creation_start, end) = determine_income_period(end_period, options);
+    let window = IncomeWindow {
+        scan_start,
+        creation_start,
+        amend_start: scan_start,
+        end,
+    };
+    generate_and_save_income_in(
+        storage,
+        nbs,
+        config,
+        holidays,
+        &window,
+        output_dir,
+        options.force,
+    )
+}
 
-    let groups = collect_income_groups(&storage.load_transactions(), scan_start, income_end);
+fn generate_and_save_income_in(
+    storage: &Storage,
+    nbs: &NBSClient,
+    config: &UserConfig,
+    holidays: &HolidayCalendar,
+    window: &IncomeWindow,
+    output_dir: &Path,
+    force: bool,
+) -> Result<IncomeOutcome> {
+    let groups = collect_income_groups(&storage.load_transactions(), window.scan_start, window.end);
     let declared = declared_income_groups(storage);
 
     // One clock reading for the whole run: a second `Local::now()` here could
-    // land past midnight and disagree with `end_period`.
-    let today = end_period + Duration::days(1);
+    // land past midnight and disagree with `window.end`.
+    let today = window.end + Duration::days(1);
     let opts = RenderOptions {
         today,
-        force_rates: options.force,
+        force_rates: force,
     };
 
     let mut created = Vec::new();
     let mut notices = Vec::new();
+    let mut failed = Vec::new();
     for group in &groups {
-        let amends = match decide(group, declared.lookup(&group.key), creation_start, today) {
+        let action = decide(
+            group,
+            declared.lookup(&group.key),
+            window.creation_start,
+            today,
+        );
+        let amends = match action {
             GroupAction::Skip => continue,
             GroupAction::Wait => {
                 info!(
@@ -345,6 +642,7 @@ fn generate_and_save_income(
                 continue;
             }
             GroupAction::Create => None,
+            GroupAction::Amend if group.key.0 < window.amend_start => continue,
             GroupAction::Amend => declared.amends(&group.key),
         };
 
@@ -376,11 +674,11 @@ fn generate_and_save_income(
             // Running out of holiday data is not a per-group problem:
             // generating with wrong holiday handling is worse than failing.
             Err(e) if e.downcast_ref::<HolidayError>().is_some() => return Err(e),
-            Err(e) => notices.push(format!(
-                "{} {}: {e:#}",
-                group.key.1,
-                group.key.0.format("%Y-%m-%d"),
-            )),
+            Err(e) => {
+                let label = format!("{} {}", group.key.1, group.key.0.format("%Y-%m-%d"));
+                notices.push(format!("{label}: {e:#}"));
+                failed.push((label, format!("{e:#}")));
+            }
         }
     }
 
@@ -388,6 +686,7 @@ fn generate_and_save_income(
     Ok(IncomeOutcome {
         created,
         notices,
+        failed,
         empty,
     })
 }
@@ -1585,5 +1884,110 @@ mod tests {
         let vintage = storage.find_carryforward_vintage("CF-origin").unwrap();
         assert_eq!(vintage.remaining_loss_rsd, dec!(50000));
         assert!(storage.get_declarations(None, None).is_empty());
+    }
+
+    // ── backfill period enumeration ──────────────────────────
+
+    fn d(y: i32, m: u32, day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    /// The probe walk must land on every completed half-year exactly once,
+    /// oldest first — that ordering is what keeps carryforward consumption
+    /// attached to the right declaration.
+    #[test]
+    fn probe_walk_covers_each_completed_half_year_once() {
+        let start = d(2024, 4, 16);
+        let end_limit = d(2026, 9, 4);
+
+        let mut halves = Vec::new();
+        let mut probe = probe_after_half(start);
+        while probe <= end_limit {
+            let (_, period_end) = determine_gains_period(probe);
+            halves.push(half_label(period_end));
+            probe = probe_after_half(probe);
+        }
+
+        assert_eq!(
+            halves,
+            vec!["2024H1", "2024H2", "2025H1", "2025H2", "2026H1"],
+            "ascending, no gaps, no repeats, current half-year excluded"
+        );
+    }
+
+    #[test]
+    fn probe_after_half_crosses_the_year_boundary() {
+        assert_eq!(probe_after_half(d(2024, 1, 1)), d(2024, 7, 1));
+        assert_eq!(probe_after_half(d(2024, 6, 30)), d(2024, 7, 1));
+        assert_eq!(probe_after_half(d(2024, 7, 1)), d(2025, 1, 1));
+        assert_eq!(probe_after_half(d(2024, 12, 31)), d(2025, 1, 1));
+    }
+
+    #[test]
+    fn half_label_matches_the_generated_filename() {
+        assert_eq!(half_label(d(2025, 6, 30)), "2025H1");
+        assert_eq!(half_label(d(2025, 12, 31)), "2025H2");
+    }
+
+    // ── backfill income ──────────────────────────────────────
+
+    /// A group that fails in a backfill must stay undeclared. Nothing may be
+    /// written that makes the next sync skip it.
+    #[test]
+    fn failed_backfill_group_is_retried_by_the_next_sync() {
+        let (_tmp, storage, cal, cfg, _output_dir) = income_test_setup();
+        let nbs = nbs_offline(&storage, &cal);
+        let income_date = (Local::now().date_naive() - Duration::days(10))
+            .format("%Y-%m-%d")
+            .to_string();
+        // No exchange rate is stored yet, so the group cannot be rendered.
+        storage
+            .save_transactions(&dividend_rows("VOO", &income_date, dec!(100), dec!(-15)))
+            .unwrap();
+
+        let result = backfill(&storage, &nbs, &cfg, &cal, &SyncOptions::default(), None).unwrap();
+        assert_eq!(result.created_count(), 0);
+        let errors = result.errors();
+        assert_eq!(errors.len(), 1, "{:?}", result.periods);
+        assert_eq!(errors[0].label, format!("VOO {income_date}"));
+        assert!(storage.get_last_declaration_date().is_none());
+
+        seed_rates(&storage, &[(&income_date, "100.00")]);
+        let synced =
+            generate_declarations(&storage, &nbs, &cfg, &cal, &SyncOptions::default()).unwrap();
+        assert_eq!(synced.created_declarations.len(), 1);
+        assert_eq!(synced.created_declarations[0].metadata["symbol"], "VOO");
+    }
+
+    /// Backfill reaches past the sync window to create a missing declaration.
+    /// It does not amend an old declaration, because a sync does not.
+    #[test]
+    fn backfill_creates_old_income_but_does_not_amend_it() {
+        let (_tmp, storage, cal, cfg, _output_dir) = income_test_setup();
+        let nbs = nbs_offline(&storage, &cal);
+        seed_rates(&storage, &[("2023-03-01", "100.00")]);
+        storage
+            .save_transactions(&dividend_rows("VOO", "2023-03-01", dec!(100), dec!(-15)))
+            .unwrap();
+
+        let first = backfill(&storage, &nbs, &cfg, &cal, &SyncOptions::default(), None).unwrap();
+        assert!(first.errors().is_empty(), "{:?}", first.periods);
+        assert_eq!(first.created_count(), 1);
+        assert_eq!(first.created_declarations[0].metadata["symbol"], "VOO");
+
+        // The withholding is reversed, so the recorded source amounts differ.
+        storage
+            .save_transactions(&[withholding_row("w-rev", "VOO", "2023-03-01", dec!(15))])
+            .unwrap();
+
+        let second = backfill(&storage, &nbs, &cfg, &cal, &SyncOptions::default(), None).unwrap();
+        assert!(second.errors().is_empty(), "{:?}", second.periods);
+        assert_eq!(second.created_count(), 0);
+        assert_eq!(
+            storage
+                .get_declarations(None, Some(&DeclarationType::Ppo))
+                .len(),
+            1
+        );
     }
 }

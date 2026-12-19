@@ -744,3 +744,40 @@ fn apply_each_error_summary_format() {
     assert!(summary.contains("x:"));
     assert!(summary.contains("y:"));
 }
+
+// ── opening carryforward balance ─────────────────────────────
+
+/// A loss recognised before the app kept the books has no declaration to
+/// hang off, so it is created directly. It must still be consumed by the
+/// same FIFO path as one born from an assessment.
+#[test]
+fn opening_vintage_is_eligible_and_consumable() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let storage = Storage::with_dir(tmp.path());
+
+    let origin_end = NaiveDate::from_ymd_opt(2023, 6, 30).unwrap();
+    storage
+        .upsert_carryforward_vintage(CarryforwardVintage {
+            id: "CF-opening-2023".into(),
+            origin_declaration_id: String::new(),
+            assessment_reference: Some("05-1234/2023".into()),
+            origin_period_start: NaiveDate::from_ymd_opt(2023, 1, 1).unwrap(),
+            origin_period_end: origin_end,
+            recognized_loss_rsd: dec!(100000),
+            remaining_loss_rsd: dec!(100000),
+            created_at: chrono::Local::now().naive_local(),
+            expiration_tax_year: 2028,
+            notes: None,
+        })
+        .unwrap();
+
+    let v = storage
+        .find_carryforward_vintage("CF-opening-2023")
+        .unwrap();
+    assert_eq!(v.origin_tax_year(), 2023);
+    assert!(!v.is_eligible(2023), "not usable in the year it arose");
+    assert!(v.is_eligible(2024), "usable from the next year");
+    assert!(v.is_eligible(2028), "through the expiry year inclusive");
+    assert!(!v.is_eligible(2029), "expired after it");
+    assert!(v.is_expired(2029));
+}

@@ -295,7 +295,7 @@ pub struct Declaration {
 
 impl Declaration {
     #[must_use]
-    pub fn display_type(&self) -> &str {
+    pub fn display_type(&self) -> &'static str {
         match self.r#type {
             DeclarationType::Ppdg3r => "PPDG-3R",
             DeclarationType::Ppo => "PP OPO",
@@ -315,19 +315,35 @@ impl Declaration {
         }
     }
 
+    /// The tax amount recorded in metadata, preferring a tax-office
+    /// assessment over our own calculation. `true` marks the assessed one.
+    fn tax_meta(&self) -> Option<(&str, bool)> {
+        if let Some(s) = self
+            .metadata
+            .get("assessed_tax_due_rsd")
+            .and_then(serde_json::Value::as_str)
+        {
+            return Some((s, true));
+        }
+        self.metadata
+            .get("tax_due_rsd")
+            .and_then(serde_json::Value::as_str)
+            .map(|s| (s, false))
+    }
+
+    /// The recorded tax amount, or `None` when the declaration carries none.
+    #[must_use]
+    pub fn tax_rsd(&self) -> Option<Decimal> {
+        self.tax_meta().and_then(|(s, _)| Decimal::from_str(s).ok())
+    }
+
     #[must_use]
     pub fn display_tax(&self) -> String {
-        if let Some(v) = self.metadata.get("assessed_tax_due_rsd")
-            && let Some(s) = v.as_str()
-        {
-            return format!("{s} RSD (assessed)");
+        match self.tax_meta() {
+            Some((s, true)) => format!("{s} RSD (assessed)"),
+            Some((s, false)) => format!("{s} RSD"),
+            None => String::new(),
         }
-        if let Some(v) = self.metadata.get("tax_due_rsd")
-            && let Some(s) = v.as_str()
-        {
-            return format!("{s} RSD");
-        }
-        String::new()
     }
 }
 

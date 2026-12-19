@@ -17,6 +17,7 @@ const RATES_FILENAME: &str = "rates.json";
 const DECLARATIONS_FILENAME: &str = "declarations.json";
 const CAPITAL_LOSSES_FILENAME: &str = "capital_losses.json";
 const TRANSACTIONS_FILENAME: &str = "transactions.json";
+const SPLITS_FILENAME: &str = "splits.json";
 const DECLARATIONS_DIR: &str = "declarations";
 const FLEX_QUERIES_DIR: &str = "flex-queries";
 const APP_NAME: &str = "ibkr-porez";
@@ -176,6 +177,66 @@ impl Storage {
             self.write_transactions(&existing)?;
         }
         Ok((inserted, updated))
+    }
+
+    /// Like [`Self::save_transactions`], but first drops the stored rows whose
+    /// id is in `superseded`. A re-imported CSV cash row has a new id and a new
+    /// symbol, so the merge cannot match it to the stored row. Without this
+    /// step the income would be stored twice. One write holds both steps.
+    ///
+    /// A replaced row is counted as updated, not inserted.
+    pub fn save_transactions_superseding(
+        &self,
+        new: &[Transaction],
+        superseded: &HashSet<String>,
+    ) -> Result<(usize, usize)> {
+        if superseded.is_empty() {
+            return self.save_transactions(new);
+        }
+
+        let mut existing = self.load_transactions();
+        let before = existing.len();
+        existing.retain(|t| !superseded.contains(&t.transaction_id));
+        let removed = before - existing.len();
+        if removed == 0 {
+            return self.save_transactions(new);
+        }
+
+        let (inserted, updated) = merge_transactions(&mut existing, new);
+        self.write_transactions(&existing)?;
+        let replaced = removed.min(inserted);
+        Ok((inserted - replaced, updated + replaced))
+    }
+
+    /// Share splits parsed from statements, used by the FIFO engine to
+    /// restate lots held across a split.
+    #[must_use]
+    pub fn load_splits(&self) -> Vec<crate::corporate_action::SplitEvent> {
+        let path = self.data_dir.join(SPLITS_FILENAME);
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            return Vec::new();
+        };
+        serde_json::from_str(&content).unwrap_or_default()
+    }
+
+    /// Merges `new` into the stored set; splits are identified by
+    /// (symbol, date, ratio), so re-importing a statement is a no-op.
+    pub fn save_splits(&self, new: &[crate::corporate_action::SplitEvent]) -> Result<usize> {
+        if new.is_empty() {
+            return Ok(0);
+        }
+        let mut all = self.load_splits();
+        let before = all.len();
+        all.extend_from_slice(new);
+        let all = crate::corporate_action::normalize(all);
+        let added = all.len().saturating_sub(before);
+        if added > 0 {
+            let path = self.data_dir.join(SPLITS_FILENAME);
+            let json = serde_json::to_string_pretty(&all)?;
+            std::fs::write(&path, json)
+                .map_err(|e| anyhow::anyhow!("{}: {e}", self.io_error_hint()))?;
+        }
+        Ok(added)
     }
 
     #[must_use]
