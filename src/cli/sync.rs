@@ -1,16 +1,12 @@
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, IsTerminal, Read};
 use std::path::PathBuf;
 
 use anyhow::{Result, bail};
-use chrono::{Datelike, Local};
 
-use super::{load_config_or_exit, make_nbs, make_storage, output, tables};
-use ibkr_porez::config as app_config;
-use ibkr_porez::holidays::HolidayCalendar;
+use super::{init_calendar_with_sync, load_config_or_exit, make_nbs, make_storage, output, tables};
 use ibkr_porez::ibkr_flex::IBKRClient;
-use ibkr_porez::models::{DeclarationType, IncomeDeclarationEntry, TaxReportEntry, UserConfig};
-use ibkr_porez::openholiday::OpenHolidayClient;
+use ibkr_porez::models::{Declaration, DeclarationType, IncomeDeclarationEntry, TaxReportEntry};
+use ibkr_porez::storage::Storage;
 use ibkr_porez::sync::SyncResult;
 use ibkr_porez::sync::{SyncOptions, run_sync, run_sync_from_file, run_sync_from_xml};
 
@@ -74,11 +70,65 @@ pub fn run(
         }
     };
 
-    print_sync_result(&result);
+    print_sync_result(&result, &storage);
     Ok(())
 }
 
-fn print_sync_result(result: &SyncResult) {
+/// An amendment is printed like any other created declaration; the hint carries
+/// the two things that locate the original in the ePorezi table, where every
+/// other column is uninformative.
+fn print_amendment_hint(decl: &Declaration, storage: &Storage) {
+    let Some(amends_id) = decl.metadata.get("amends").and_then(|v| v.as_str()) else {
+        return;
+    };
+    let symbol = decl
+        .metadata
+        .get("symbol")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let meta = |d: &Declaration, key: &str| {
+        d.metadata
+            .get(key)
+            .and_then(|v| v.as_str())
+            .unwrap_or("?")
+            .to_string()
+    };
+
+    let original = storage.get_declaration(amends_id);
+    let number = original
+        .as_ref()
+        .and_then(|d| {
+            d.metadata
+                .get(ibkr_porez::declaration_manager::PURS_NUMBER_KEY)
+        })
+        .and_then(|v| v.as_str())
+        .map_or_else(
+            || "number not recorded — find it by date".to_string(),
+            |n| format!("number {n}"),
+        );
+    let credit_before = original
+        .as_ref()
+        .map_or_else(|| "?".to_string(), |d| meta(d, "foreign_tax_paid_rsd"));
+
+    output::info(&format!(
+        "Amended PP-OPO: датум остваривања прихода {}, {symbol}",
+        decl.period_start.format("%d.%m.%Y"),
+    ));
+    output::dim(&format!("  original: declaration {amends_id}, {number}"));
+    output::dim(&format!(
+        "  credit {credit_before} → {} RSD, now due {} RSD",
+        meta(decl, "foreign_tax_paid_rsd"),
+        meta(decl, "tax_due_rsd"),
+    ));
+}
+
+fn print_sync_result(result: &SyncResult, storage: &Storage) {
+    if let Some(ref err_msg) = result.fetch_error {
+        output::warning(&format!(
+            "IBKR fetch failed ({err_msg}); generated declarations from stored transactions. Re-run `sync` later for fresh data."
+        ));
+    }
+
     if result.created_declarations.is_empty() {
         output::warning("No new declarations created.");
     } else {
@@ -88,6 +138,7 @@ fn print_sync_result(result: &SyncResult) {
                 decl.declaration_id,
                 decl.display_type()
             ));
+            print_amendment_hint(decl, storage);
 
             if let Some(ref data) = decl.report_data {
                 if decl.r#type == DeclarationType::Ppdg3r {
@@ -114,15 +165,15 @@ fn print_sync_result(result: &SyncResult) {
         }
     }
 
-    if let Some(ref err_msg) = result.income_error {
-        output::error(&format!("Income report generation failed: {err_msg}"));
+    for notice in &result.income_notices {
+        output::dim(&format!("  {notice}"));
     }
 
     if result.gains_skipped {
         output::dim("  (gains report skipped — no taxable sales in period)");
     }
     if result.income_skipped {
-        output::dim("  (income report skipped — no income in period)");
+        output::dim("  (income report skipped — no undeclared income in period)");
     }
 
     println!();
@@ -132,100 +183,31 @@ fn print_sync_result(result: &SyncResult) {
     output::dim("Use `ibkr-porez pay <ID> [<ID> ...]` to mark as paid.");
 }
 
-fn init_calendar_with_sync(cfg: &UserConfig) -> HolidayCalendar {
-    let mut cal = HolidayCalendar::load_embedded();
-    let data_dir = app_config::get_effective_data_dir_path(cfg);
-    cal.merge_file(&data_dir);
-
-    let current_year = Local::now().year();
-    let mut years_to_fetch = Vec::new();
-    if !cal.is_year_loaded(current_year) {
-        years_to_fetch.push(current_year);
-    }
-
-    let threshold_day = next_year_fetch_threshold(current_year);
-    let now = Local::now();
-    if now.ordinal() >= threshold_day && !cal.is_year_loaded(current_year + 1) {
-        years_to_fetch.push(current_year + 1);
-    }
-
-    if !years_to_fetch.is_empty() {
-        let from = *years_to_fetch.iter().min().unwrap();
-        let to = *years_to_fetch.iter().max().unwrap();
-        let client = OpenHolidayClient::new();
-        match client.fetch_years(from, to) {
-            Ok(year_map) => {
-                for (year, dates) in year_map {
-                    cal.add_year(year, dates);
-                    output::dim(&format!("Fetched holidays for {year}."));
-                }
-            }
-            Err(e) => {
-                output::warning(&format!("Failed to fetch holidays: {e}"));
-            }
-        }
-        if let Err(e) = cal.save_overlay(&data_dir) {
-            output::warning(&format!("Failed to save holiday overlay: {e}"));
-        }
-    }
-
-    cal
-}
-
-fn next_year_fetch_threshold(year: i32) -> u32 {
-    let mut hasher = DefaultHasher::new();
-    year.hash(&mut hasher);
-    let h = hasher.finish();
-    let offset = (h % 6) as u32;
-    349 + offset
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn threshold_within_expected_range() {
-        for year in 2020..=2035 {
-            let t = next_year_fetch_threshold(year);
-            assert!(
-                (349..=354).contains(&t),
-                "threshold {t} for year {year} out of range 349..=354"
-            );
-        }
-    }
-
-    #[test]
-    fn threshold_deterministic() {
-        let a = next_year_fetch_threshold(2026);
-        let b = next_year_fetch_threshold(2026);
-        assert_eq!(a, b);
-    }
-
-    #[test]
-    fn threshold_varies_across_years() {
-        let values: std::collections::HashSet<u32> =
-            (2020..=2035).map(next_year_fetch_threshold).collect();
-        assert!(
-            values.len() > 1,
-            "threshold should vary across years, got single value"
-        );
-    }
-
     use chrono::NaiveDate;
-    use ibkr_porez::models::{Declaration, DeclarationStatus};
+    use ibkr_porez::models::DeclarationStatus;
+
+    fn tmp_storage() -> (tempfile::TempDir, Storage) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let storage = Storage::with_dir(tmp.path());
+        (tmp, storage)
+    }
 
     fn make_sync_result(
         decls: Vec<Declaration>,
         gains_skipped: bool,
         income_skipped: bool,
-        income_error: Option<String>,
+        income_notices: Vec<String>,
     ) -> SyncResult {
         SyncResult {
             created_declarations: decls,
             gains_skipped,
             income_skipped,
-            income_error,
+            income_notices,
+            fetch_error: None,
             end_period: NaiveDate::from_ymd_opt(2025, 6, 30).unwrap(),
         }
     }
@@ -250,46 +232,58 @@ mod tests {
 
     #[test]
     fn print_no_declarations() {
-        let result = make_sync_result(vec![], false, false, None);
-        print_sync_result(&result);
+        let result = make_sync_result(vec![], false, false, Vec::new());
+        let (_tmp, storage) = tmp_storage();
+        print_sync_result(&result, &storage);
     }
 
     #[test]
     fn print_gains_skipped() {
-        let result = make_sync_result(vec![], true, false, None);
-        print_sync_result(&result);
+        let result = make_sync_result(vec![], true, false, Vec::new());
+        let (_tmp, storage) = tmp_storage();
+        print_sync_result(&result, &storage);
     }
 
     #[test]
     fn print_income_skipped() {
-        let result = make_sync_result(vec![], false, true, None);
-        print_sync_result(&result);
+        let result = make_sync_result(vec![], false, true, Vec::new());
+        let (_tmp, storage) = tmp_storage();
+        print_sync_result(&result, &storage);
     }
 
     #[test]
     fn print_both_skipped() {
-        let result = make_sync_result(vec![], true, true, None);
-        print_sync_result(&result);
+        let result = make_sync_result(vec![], true, true, Vec::new());
+        let (_tmp, storage) = tmp_storage();
+        print_sync_result(&result, &storage);
     }
 
     #[test]
-    fn print_income_error() {
-        let result = make_sync_result(vec![], false, false, Some("NBS rate missing".into()));
-        print_sync_result(&result);
+    fn print_income_notices() {
+        let result = make_sync_result(
+            vec![],
+            false,
+            false,
+            vec!["VOO 2026-03-01: no NBS exchange rate".into()],
+        );
+        let (_tmp, storage) = tmp_storage();
+        print_sync_result(&result, &storage);
     }
 
     #[test]
     fn print_created_ppdg3r_declaration() {
         let decl = sample_declaration("gains-1", DeclarationType::Ppdg3r);
-        let result = make_sync_result(vec![decl], false, false, None);
-        print_sync_result(&result);
+        let result = make_sync_result(vec![decl], false, false, Vec::new());
+        let (_tmp, storage) = tmp_storage();
+        print_sync_result(&result, &storage);
     }
 
     #[test]
     fn print_created_ppo_declaration() {
         let decl = sample_declaration("income-1", DeclarationType::Ppo);
-        let result = make_sync_result(vec![decl], false, false, None);
-        print_sync_result(&result);
+        let result = make_sync_result(vec![decl], false, false, Vec::new());
+        let (_tmp, storage) = tmp_storage();
+        print_sync_result(&result, &storage);
     }
 
     #[test]
@@ -310,8 +304,9 @@ mod tests {
             is_tax_exempt: false,
         };
         decl.report_data = Some(vec![serde_json::to_value(entry).unwrap()]);
-        let result = make_sync_result(vec![decl], false, false, None);
-        print_sync_result(&result);
+        let result = make_sync_result(vec![decl], false, false, Vec::new());
+        let (_tmp, storage) = tmp_storage();
+        print_sync_result(&result, &storage);
     }
 
     #[test]
@@ -328,27 +323,8 @@ mod tests {
             porez_za_uplatu: rust_decimal::Decimal::ZERO,
         };
         decl.report_data = Some(vec![serde_json::to_value(entry).unwrap()]);
-        let result = make_sync_result(vec![decl], false, false, None);
-        print_sync_result(&result);
-    }
-
-    #[test]
-    fn init_calendar_returns_loaded_calendar() {
-        let cfg = UserConfig {
-            data_dir: Some(
-                tempfile::TempDir::new()
-                    .unwrap()
-                    .path()
-                    .display()
-                    .to_string(),
-            ),
-            ..UserConfig::default()
-        };
-        let cal = init_calendar_with_sync(&cfg);
-        let current_year = Local::now().year();
-        assert!(
-            cal.is_year_loaded(current_year),
-            "calendar should have current year after sync"
-        );
+        let result = make_sync_result(vec![decl], false, false, Vec::new());
+        let (_tmp, storage) = tmp_storage();
+        print_sync_result(&result, &storage);
     }
 }

@@ -3,7 +3,7 @@
 
 # ibkr-porez
 
-Automated PPDG-3R and PP-OPO tax reports generation for Interactive Brokers.
+Automated PPDG-3R and PP-OPO tax reports generation for Interactive Brokers users in Serbia.
 It automatically fetches your data and generates a ready-to-upload XML files with all prices converted to RSD.
 
 📖 Documentation:
@@ -13,7 +13,8 @@ It automatically fetches your data and generates a ready-to-upload XML files wit
 [Srpski](https://andgineer.github.io/ibkr-porez/rs/) |
 [Српски](https://andgineer.github.io/ibkr-porez/rs-cyr/)
 
-## Development
+<details>
+<summary><b>Contributing</b></summary>
 
 ### Prerequisites
 
@@ -102,3 +103,4 @@ bash scripts/build-docs.sh
 # Serve locally (English only)
 mdbook serve docs/en
 ```
+</details>

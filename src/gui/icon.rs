@@ -1,6 +1,7 @@
 use eframe::egui;
 use eframe::icon_data::from_png_bytes;
 
+// Drawn on Apple's icon grid (824px tile centred on a 1024px canvas): macOS shows the Dock image as-is.
 const ICON_PNG: &[u8] = include_bytes!("icon.png");
 
 pub fn load_icon() -> Option<egui::IconData> {

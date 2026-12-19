@@ -124,7 +124,7 @@ fn test_ppopo_xml_structure_matches_golden() {
         porez_za_uplatu: dec!(0.00),
     };
 
-    let rust_xml = generate_income_xml(&entry, &golden_config(), &holidays());
+    let rust_xml = generate_income_xml(&entry, &golden_config(), &holidays(), entry.date, None);
     let rust_children = extract_top_level_children(&rust_xml);
 
     assert_eq!(
@@ -150,7 +150,7 @@ fn test_ppopo_xml_values_match_golden() {
         porez_za_uplatu: dec!(0.00),
     };
 
-    let rust_xml = generate_income_xml(&entry, &golden_config(), &holidays());
+    let rust_xml = generate_income_xml(&entry, &golden_config(), &holidays(), entry.date, None);
     let rust_elems = extract_leaf_elements(&rust_xml);
     let rust_map = elements_to_map(&rust_elems);
 
@@ -199,11 +199,11 @@ fn test_ppopo_xml_ixus_values_match_golden() {
         bruto_prihod: dec!(4087.08),
         osnovica_za_porez: dec!(4087.08),
         obracunati_porez: dec!(613.06),
-        porez_placen_drugoj_drzavi: dec!(3677.57),
+        porez_placen_drugoj_drzavi: dec!(1224.52),
         porez_za_uplatu: dec!(0.00),
     };
 
-    let rust_xml = generate_income_xml(&entry, &golden_config(), &holidays());
+    let rust_xml = generate_income_xml(&entry, &golden_config(), &holidays(), entry.date, None);
     let rust_elems = extract_leaf_elements(&rust_xml);
     let rust_map = elements_to_map(&rust_elems);
 
@@ -349,7 +349,7 @@ fn test_ppdg3r_rust_xml_matches_golden_structure() {
     }];
 
     let period_end = NaiveDate::from_ymd_opt(2025, 12, 31).unwrap();
-    let rust_xml = generate_gains_xml(&entries, &golden_config(), period_end, &holidays());
+    let rust_xml = generate_gains_xml(&entries, &golden_config(), period_end, &holidays(), &[]);
     let rust_children = extract_top_level_children(&rust_xml);
 
     assert_eq!(
@@ -380,7 +380,7 @@ fn test_ppdg3r_rust_entry_values_match_golden_first_entry() {
     }];
 
     let period_end = NaiveDate::from_ymd_opt(2025, 12, 31).unwrap();
-    let rust_xml = generate_gains_xml(&entries, &golden_config(), period_end, &holidays());
+    let rust_xml = generate_gains_xml(&entries, &golden_config(), period_end, &holidays(), &[]);
     let rust_entries = extract_gains_entries(&rust_xml);
     let first_rust = &rust_entries[0];
 

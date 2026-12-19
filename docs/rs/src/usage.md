@@ -78,6 +78,17 @@ Radi sve isto što i [fetch](#preuzimanje-podataka-fetch):
 
 Nakon toga kreira sve potrebne prijave za poslednjih 45 dana (ako već nisu kreirane).
 
+Prihod koji stigne u aplikaciju sa zakašnjenjem — posle neuspele veze, zbog kursa koji nedostaje ili prosto zato što ga je IBKR prijavio nekoliko dana kasnije — biće obuhvaćen sledećim `sync`-om dok je njegov datum još unutar tih 45 dana. Ne postoji oznaka „sinhronizovano do ovog dana”, pa zakasneli podaci nikada ne bivaju preskočeni.
+
+Stariji prihod aplikacija ne prijavljuje na sopstvenu inicijativu: rok za podnošenje je prošao, pa je podnošenje vaša odluka. Zatražite ga izričito, proširivanjem prozora:
+
+```bash
+# prijavi neprijavljen prihod poslednjih 400 dana
+ibkr-porez sync --lookback 400
+```
+
+> 💡 Ako veza sa IBKR-om ne uspe, `sync` i dalje kreira prijave iz već lokalno sačuvanih transakcija i ispisuje upozorenje; komanda se završava uspešno, a u GUI-ju se ponovni pokušaji za svežim podacima nastavljaju automatski u sledećem ciklusu.
+
 Zatim možete [Upravljati kreiranim prijavama](#upravljanje-prijavama).
 
 > 💡 Ako ste pokrenuli `sync` prvi put i ona je kreirala prijave koje ste već podali pre početka korišćenja aplikacije,
@@ -99,6 +110,16 @@ Radi sve isto što i `sync` — čuva transakcije, kreira sve potrebne prijave �
 Pogledajte [kako preuzeti Flex Query XML ↗](ibkr.md#preuzimanje-flex-query-xml-a-za-sync---file).
 
 U GUI-u, ista opcija dostupna je u meniju **☰** kao **Sync from Flex Query XML…**.
+
+### Izmenjene prijave
+
+Porez plaćen u inostranstvu na jednu raspodelu nije konačan. Nakon zatvaranja godine američki fond prijavljuje brokeru konačan poreski karakter prošlogodišnjih raspodela, pa broker storniran porez koji je zadržao — uobičajen slučaj je ETF na trezorske zapise čija se raspodela pokaže kao dividenda kamatnog karaktera — i zadržava iznova ako novi karakter to nalaže. To se dešava od nekoliko nedelja do otprilike petnaest meseci nakon isplate.
+
+Kada se iznosi na kojima počiva već kreirana PP OPO prijava promene, sledeći `sync` kreira izmenjenu prijavu. To je obična prijava u svakom pogledu: pojavljuje se u [list](#spisak-prijava-list), dobija sopstveni XML u izlaznom folderu, podnosi se i plaća kao svaka druga. Ispod linije o kreiranoj prijavi `sync` ispisuje datum ostvarivanja prihoda i broj originala — ono po čemu se original pronalazi u tabeli ePorezi.
+
+Izmenjenu prijavu treba podneti: ona zamenjuje prvobitnu. Ako je broj originala zabeležen preko [`submit --number`](#podnošenje-prijave-submit), već je u dokumentu; u suprotnom ga upisujete na ePorezi, pronalazeći original po datumu ostvarivanja prihoda.
+
+Poređenje se radi u valuti prihoda, pa promenjen kurs nikada ne dovodi do izmenjene prijave. Takve promene `sync` traži do 1. januara prethodne godine, bez obzira na prozor za kreiranje novih prijava.
 
 ## Prikaz statistike (`stat`)
 
@@ -131,6 +152,22 @@ Da biste izabrali drugi tip prijave ili vremenski period pogledajte dokumentacij
 ```bash
 ibkr-porez report --help
 ```
+
+### PP OPO za period (`report --type income`)
+
+```bash
+# prihod tekućeg meseca do danas
+ibkr-porez report --type income
+
+# izričito zadat period
+ibkr-porez report --type income --start 2025-07-01 --end 2025-12-31
+```
+
+Upisuje u izlazni folder po jedan PP OPO XML za svaku grupu prihoda i ne radi ništa više: prijava se pri tome ne evidentira, pa se ti fajlovi ne pojavljuju u [list](#spisak-prijava-list), ne porede se sa onim što je [sync](#sinhronizacija-podataka-i-kreiranje-prijava-sync) već kreirao i nikada ne dovode do izmenjenih prijava. Prijave koje nameravate da vodite kreira `sync`.
+
+Grupa za koju porez po odbitku još nije stigao se ne upisuje. Umesto fajla komanda ispisuje od kog datuma će biti prijavljena: porez se obično knjiži u roku od nekoliko dana od prihoda, a dokument sa priznanjem koje broker još nije doračunao vredi sačekati. Nakon tog datuma grupa se upisuje sa nultim priznanjem i punih 15% za uplatu — upravo to podnosite ako porez nikada ne stigne.
+
+`--force` to čekanje ne skraćuje. Znači samo „generiši sa približnim podacima": gde Narodna banka nema kurs za datum, koristi se najbliži iz keša, a gde nedostaju podaci o praznicima za godinu, rok dospeća se računa samo po radnim danima.
 
 ## Upravljanje prijavama
 
@@ -187,6 +224,9 @@ Prikazuje:
 ### Podnošenje prijave (`submit`)
 ```bash
 ibkr-porez submit <id> [<id> ...]
+
+# zabeležiti broj koji je poreski portal dodelio prijavi
+ibkr-porez submit <id> --number 1234567890
 ```
 
 Označava prijavu kao podnetu (uvezenu na poreski portal).
@@ -197,6 +237,10 @@ Ponašanje zavisi od tipa prijave:
 *   `PP OPO` nakon `submit`:
     *   prelazi u `submitted` ako postoji porez za plaćanje;
     *   prelazi direktno u `finalized` ako je porez `0`.
+
+`--number` beleži broj prijave na poreskom portalu — od 1 do 19 cifara, za jednu prijavu odjednom. Ako prijava kasnije bude [izmenjena](#izmenjene-prijave), izmenjena prijava nosi taj broj da bi poreska znala koju prijavu zamenjuje. Bez njega se izmenjena prijava svejedno kreira, a broj upisujete na ePorezi.
+
+U GUI-u, dugme **Submit** otvara dijalog potvrde sa istim opcionim poljem.
 
 ### Plaćanje prijave (`pay`)
 ```bash
@@ -245,13 +289,22 @@ vrednosti aplikacije i mogu se razlikovati od njih (zbog CPI korekcija ili
 metodologije poreske uprave). Jedno rešenje ne može istovremeno priznati i
 dobitak i gubitak.
 
-`--reference`, `--date` i `--notes` su opcioni podaci o rešenju (broj, datum,
-napomene), prikazuju se u [show](#pregled-detalja-prijave-show).
+`--reference`, `--date` i `--notes` su podaci o rešenju (broj, datum,
+napomene). Prikazuju se u [show](#pregled-detalja-prijave-show), a za
+priznati gubitak broj i datum rešenja se dodatno upisuju u deo 7 budućih
+PPDG-3R prijava (vidi [prenos kapitalnih gubitaka](#prenos-kapitalnih-gubitaka-carryforward)),
+pa ih vredi evidentirati.
 
 Ako rešenje priznaje gubitak (`--loss` veći od nule), kreira se (ili ažurira)
 zapis u registru [prenosa kapitalnih gubitaka](#prenos-kapitalnih-gubitaka-carryforward).
 Prenos se uvek zasniva na gubitku priznatom od strane poreske uprave, a ne na
 izračunatom.
+
+Ako je prijava privremeno iskoristila ranije prenete gubitke, a rešenje
+pokazuje da u periodu nije bilo dobitka za umanjenje (`--gain 0` ili `--loss`
+veći od nule), to privremeno korišćenje se vraća ranijim gubicima. `show`
+zadržava prvobitni obračun pored korišćenja po rešenju. Ponovno pokretanje
+istog `assess` ne menja ništa dalje.
 
 > ⚠️ Nakon što je preneti gubitak makar delimično iskorišćen u jednoj od
 > narednih prijava, priznati gubitak se više ne može menjati putem `assess` —
@@ -283,6 +336,19 @@ iskorišćeni i preostali iznos prenosa nakon toga. Iznos se odbija iz registra
 samo jednom — prilikom čuvanja prijave; ponovni `sync` za isti period ga ne
 odbija ponovo.
 
+Preneti gubici se takođe prijavljuju u samoj prijavi: u PPDG-3R XML-u se
+popunjava deo 7 („Kapitalni gubici“) — po jedan red za svaki aktivan prenos,
+sa brojem i datumom rešenja poreske uprave (7.2/7.3) i preostalim iznosom
+gubitka (7.4). Konačni `Osnovica` i `PorezZaUplatu` u XML-u takođe uzimaju u
+obzir primenjeni prenos. Prijavljivanje gubitka u delu 7 je obaveza samog
+poreskog obveznika — bez toga ga poreska uprava neće primeniti u rešenju.
+
+Broj i datum rešenja se uzimaju iz
+[assess](#evidencija-iznosa-po-rešenju-poreske-assess) (`--reference` i
+`--date`). Ako nisu evidentirani, polja 7.2/7.3 u XML-u ostaju prazna, a
+`report` ispisuje upozorenje — evidentirajte ih kroz `assess` i ponovo
+generišite izveštaj, ili popunite ta polja ručno na portalu.
+
 ### Izvoz prijave (`export`)
 ```bash
 ibkr-porez export <declaration_id>
@@ -301,6 +367,33 @@ ibkr-porez revert <id> [<id> ...] --to submitted
 ```
 
 Vraća status prijave.
+
+Vraćanje PPDG-3R prijave u nacrt poništava i podatke unete putem `assess`:
+priznati dobitak i gubitak se brišu, sopstveni preneti gubitak prijave se
+uklanja, a raniji gubici koje je privremeno iskoristila ponovo se umanjuju
+prema prvobitnom obračunu. Vraćanje nije moguće ako je taj gubitak već
+iskorišćen u nekoj od narednih prijava. Nakon ponovnog podnošenja ponovo
+pokrenite `assess`.
+
+### Brisanje prijave (`delete`)
+```bash
+# Pregled plana (ništa se ne menja)
+ibkr-porez delete <id>
+
+# Obriši prijavu
+ibkr-porez delete <id> --yes
+
+# Dozvoli brisanje prijave koja nije nacrt
+ibkr-porez delete <id> --yes --force
+```
+
+Briše prijavu i poništava njen uticaj na knjigu prenosa: prenos gubitka koji je iskoristila vraća se izvornim „tranšama”, a njena sopstvena tranša priznatog gubitka (napravljena preko `assess`) se uklanja. Ako ste je obrisali da biste ispravili grešku, zatim pokrenite `sync` da ponovo napravite period iz sačuvanih transakcija — do PP OPO prijave čiji je datum prihoda stariji od 45 dana dopire `sync --lookback N`.
+
+Bez `--yes` samo ispisuje šta bi bilo obrisano. `--force` je neophodan za brisanje prijave koja nije nacrt. Može se obrisati samo najnoviji PPDG-3R — brisanje starijeg ostavilo bi „viseći” prenos kod kasnijih prijava; PP OPO prijave se mogu brisati u bilo kom trenutku.
+
+Tako se ispravlja i priznati gubitak prethodne prijave koji je kasnija već iskoristila: obrišite kasniju prijavu (oslobađajući prenos), ponovo pokrenite `assess` na ranijoj, pa `sync` za ponovno pravljenje.
+
+U GUI-ju je ista radnja dostupna dugmetom **Delete** u redu prijave: otvara dijalog za potvrdu (umesto `--yes`) sa poljem **Force** za prijave koje nisu nacrt.
 
 ### Priložavanje fajla uz prijavu (`attach`)
 ```bash

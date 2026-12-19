@@ -16,7 +16,9 @@ const VERSION: &str = "3";
 const POLL_DELAY_BUSY: std::time::Duration = std::time::Duration::from_secs(5);
 const POLL_DELAY_THROTTLED: std::time::Duration = std::time::Duration::from_secs(10);
 const MAX_POLL_ATTEMPTS: u32 = 5;
-const FATAL_ERROR_CODES: &[&str] = &[
+/// Codes for which re-polling the same reference code cannot change the
+/// outcome. Whether the *next* sync retries them is a separate decision.
+const POLL_ABORT_CODES: &[&str] = &[
     "1010", // Legacy Flex Queries no longer supported
     "1011", // Service account is inactive
     "1012", // Token has expired
@@ -26,6 +28,7 @@ const FATAL_ERROR_CODES: &[&str] = &[
     "1016", // Account is invalid
     "1017", // Reference code is invalid
     "1020", // Invalid request or unable to validate request
+    "1025", // Too many failed attempts — polling on prolongs the lockout
 ];
 
 pub struct IBKRClient {
@@ -42,6 +45,9 @@ pub struct IBKRClient {
 impl IBKRClient {
     #[must_use]
     pub fn new(token: &str, query_id: &str) -> Self {
+        if let Some(base_url) = crate::config::base_url_override(crate::config::FLEX_URL_ENV) {
+            return Self::with_base_url(token, query_id, &base_url);
+        }
         Self {
             token: token.to_string(),
             query_id: query_id.to_string(),
@@ -143,7 +149,7 @@ impl IBKRClient {
                     {
                         let msg = err_resp.error_message.as_deref().unwrap_or("Unknown");
                         let e = anyhow::anyhow!("IBKR API Error {code}: {msg}");
-                        if FATAL_ERROR_CODES.contains(&code.as_str()) {
+                        if POLL_ABORT_CODES.contains(&code.as_str()) {
                             return Err(e);
                         }
                         let delay = if code == "1018" {
@@ -333,6 +339,7 @@ fn convert_trade(el: &XmlTrade) -> Option<Transaction> {
         open_price,
         exchange_rate: None,
         amount_rsd: None,
+        action_id: None,
     })
 }
 
@@ -368,6 +375,7 @@ fn convert_cash_transaction(el: &XmlCashTransaction) -> Option<Transaction> {
         open_price: None,
         exchange_rate: None,
         amount_rsd: None,
+        action_id: non_empty(el.action_id.as_ref()).map(str::to_string),
     })
 }
 
@@ -477,6 +485,8 @@ struct XmlCashTransaction {
     transaction_id: Option<String>,
     #[serde(rename = "@description")]
     description: Option<String>,
+    #[serde(rename = "@actionID")]
+    action_id: Option<String>,
 }
 
 #[cfg(test)]
@@ -672,6 +682,7 @@ mod tests {
             date_time: Some("20230101".into()),
             transaction_id: Some("C1".into()),
             description: None,
+            action_id: None,
         };
         assert!(convert_cash_transaction(&ct).is_none());
     }
@@ -686,6 +697,7 @@ mod tests {
             date_time: Some("20230315".into()),
             transaction_id: Some("D1".into()),
             description: Some("Apple div".into()),
+            action_id: None,
         };
         let tx = convert_cash_transaction(&ct).unwrap();
         assert_eq!(tx.r#type, TransactionType::Dividend);
@@ -702,9 +714,39 @@ mod tests {
             date_time: Some("20230315".into()),
             transaction_id: Some("W1".into()),
             description: None,
+            action_id: None,
         };
         let tx = convert_cash_transaction(&ct).unwrap();
         assert_eq!(tx.r#type, TransactionType::WithholdingTax);
+    }
+
+    fn cash_transaction_xml(action_id_attr: &str) -> String {
+        format!(
+            r#"<FlexQueryResponse>
+              <FlexStatements>
+                <FlexStatement>
+                  <CashTransactions>
+                    <CashTransaction type="Dividends" symbol="AAPL" currency="USD"
+                                     amount="25.00" dateTime="20250109" transactionID="D1"
+                                     description="AAPL(US0378331005) CASH DIVIDEND USD 0.26 PER SHARE"
+                                     {action_id_attr} />
+                  </CashTransactions>
+                </FlexStatement>
+              </FlexStatements>
+            </FlexQueryResponse>"#
+        )
+    }
+
+    #[test]
+    fn empty_action_id_parses_as_none() {
+        let txns = parse_flex_report(&cash_transaction_xml(r#"actionID="""#)).unwrap();
+        assert_eq!(txns[0].action_id, None);
+    }
+
+    #[test]
+    fn action_id_is_carried_from_flex() {
+        let txns = parse_flex_report(&cash_transaction_xml(r#"actionID="292616176""#)).unwrap();
+        assert_eq!(txns[0].action_id.as_deref(), Some("292616176"));
     }
 
     fn flex_xml_report() -> &'static str {

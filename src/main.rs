@@ -50,6 +50,7 @@ enum Commands {
     Sync {
         #[arg(short, long)]
         output: Option<PathBuf>,
+        /// Declare undeclared income of the last N days instead of the default 45
         #[arg(short, long, value_parser = clap::value_parser!(i64).range(1..))]
         lookback: Option<i64>,
         /// Import from a locally downloaded Flex Query XML file instead of calling IBKR API
@@ -67,6 +68,8 @@ enum Commands {
         start: Option<NaiveDate>,
         #[arg(short = 'e', long)]
         end: Option<NaiveDate>,
+        /// Generate with approximate data: nearest cached exchange rate, weekday-only due date.
+        /// Does not shorten the wait for withholding tax that has not arrived yet
         #[arg(long)]
         force: bool,
         #[arg(short, long)]
@@ -96,6 +99,10 @@ enum Commands {
     Submit {
         /// Declaration ID(s); reads from stdin if omitted
         declaration_id: Vec<String>,
+        /// PURS number of the submitted declaration, for a single ID only.
+        /// An amendment of it references this number.
+        #[arg(long, value_parser = ibkr_porez::declaration_manager::validate_purs_number)]
+        number: Option<String>,
     },
     /// Mark declaration as paid
     Pay {
@@ -186,6 +193,16 @@ enum Commands {
         #[arg(long)]
         file_id: Option<String>,
     },
+    /// Delete a declaration and undo its carryforward ledger effects
+    Delete {
+        declaration_id: String,
+        /// Actually execute (without this flag only prints the plan)
+        #[arg(long)]
+        yes: bool,
+        /// Allow deleting a non-Draft declaration
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 fn main() {
@@ -220,7 +237,10 @@ fn main() {
             ticker,
             month,
         }) => cli::stat::run(year, ticker, month),
-        Some(Commands::Submit { declaration_id }) => cli::submit::run(declaration_id),
+        Some(Commands::Submit {
+            declaration_id,
+            number,
+        }) => cli::submit::run(declaration_id, number),
         Some(Commands::Pay {
             declaration_id,
             tax,
@@ -275,6 +295,11 @@ fn main() {
             delete,
             file_id,
         }) => cli::attach::run(&declaration_id, file_path, delete, file_id),
+        Some(Commands::Delete {
+            declaration_id,
+            yes,
+            force,
+        }) => cli::delete::run(&declaration_id, yes, force),
         None => launch_gui(),
     };
 
@@ -287,10 +312,7 @@ fn main() {
 fn launch_gui() -> anyhow::Result<()> {
     let exe_path = std::env::current_exe()?;
     let resolved = std::fs::canonicalize(&exe_path).unwrap_or(exe_path);
-    let exe_dir = resolved
-        .parent()
-        .map(std::path::Path::to_path_buf)
-        .unwrap_or_default();
+    let exe_dir = resolved.parent().unwrap_or(std::path::Path::new(""));
 
     let gui_name = if cfg!(windows) {
         "ibkr-porez-gui.exe"

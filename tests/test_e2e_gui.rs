@@ -55,6 +55,7 @@ fn make_transaction(id: &str, date: NaiveDate) -> Transaction {
         open_price: None,
         exchange_rate: None,
         amount_rsd: None,
+        action_id: None,
     }
 }
 
@@ -357,6 +358,96 @@ fn select_all_and_apply_submit() {
     }
 }
 
+// ── Submit dialog ────────────────────────────────────────────
+
+/// The bulk-action combo also renders the word "Submit"; switching it away
+/// leaves the row button as the only match.
+fn app_with_one_draft_row() -> (App, tempfile::TempDir) {
+    let (mut app, tmp) = setup_app(vec![make_decl("row-sub", DeclarationStatus::Draft)], vec![]);
+    app.bulk_action = ibkr_porez::gui::app::BulkAction::Pay;
+    (app, tmp)
+}
+
+#[test]
+fn row_submit_opens_the_dialog_and_records_the_number() {
+    let (app, _tmp) = app_with_one_draft_row();
+    let mut harness = harness_for(app);
+
+    assert!(harness.state().submit_dialog.is_none());
+    harness.get_by_label("Submit").click();
+    harness.run();
+    assert!(
+        harness.state().submit_dialog.is_some(),
+        "the row button opens the confirmation dialog"
+    );
+
+    // What the dialog actually shows.
+    assert!(
+        harness
+            .query_by_label_contains("Mark declaration row-sub as submitted")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label_contains("Declaration number at PURS")
+            .is_some()
+    );
+    assert!(
+        harness
+            .query_by_label_contains("Optional, 1\u{2013}19 digits")
+            .is_some(),
+        "the dialog states the accepted format"
+    );
+
+    harness
+        .state_mut()
+        .submit_dialog
+        .as_mut()
+        .unwrap()
+        .number
+        .push_str("1234567890");
+    harness.run();
+
+    harness.get_by_label("Mark as submitted").click();
+    harness.run();
+
+    assert!(harness.state().submit_dialog.is_none());
+    assert!(harness.state().error_dialog.is_none());
+    let decl = harness.state().storage.get_declaration("row-sub").unwrap();
+    assert_eq!(decl.status, DeclarationStatus::Submitted);
+    assert_eq!(decl.metadata["purs_number"], "1234567890");
+}
+
+#[test]
+fn submit_dialog_without_a_number_still_submits() {
+    let (app, _tmp) = app_with_one_draft_row();
+    let mut harness = harness_for(app);
+
+    harness.get_by_label("Submit").click();
+    harness.run();
+    harness.get_by_label("Mark as submitted").click();
+    harness.run();
+
+    let decl = harness.state().storage.get_declaration("row-sub").unwrap();
+    assert_eq!(decl.status, DeclarationStatus::Submitted);
+    assert!(!decl.metadata.contains_key("purs_number"));
+}
+
+#[test]
+fn submit_dialog_cancel_changes_nothing() {
+    let (app, _tmp) = app_with_one_draft_row();
+    let mut harness = harness_for(app);
+
+    harness.get_by_label("Submit").click();
+    harness.run();
+    harness.get_by_label("Cancel").click();
+    harness.run();
+
+    assert!(harness.state().submit_dialog.is_none());
+    let decl = harness.state().storage.get_declaration("row-sub").unwrap();
+    assert_eq!(decl.status, DeclarationStatus::Draft);
+}
+
 // ── Status bar ───────────────────────────────────────────────
 
 #[test]
@@ -551,5 +642,89 @@ fn force_sync_confirm_dialog() {
             .query_by_label_contains("Confirm Force Sync")
             .is_some(),
         "force sync confirmation window should be visible"
+    );
+}
+
+// ── Sync status pills ────────────────────────────────────────
+
+fn at(y: i32, m: u32, d: u32, h: u32, min: u32) -> chrono::NaiveDateTime {
+    chrono::NaiveDateTime::new(
+        NaiveDate::from_ymd_opt(y, m, d).unwrap(),
+        chrono::NaiveTime::from_hms_opt(h, min, 0).unwrap(),
+    )
+}
+
+#[test]
+fn sync_pill_shows_date_for_todays_sync() {
+    let (mut app, _tmp) = setup_app(vec![], vec![]);
+    let today = chrono::Local::now().date_naive();
+    app.last_sync_success = Some(today.and_hms_opt(7, 26, 0).unwrap());
+    let harness = harness_for(app);
+
+    let expected = format!("Synced {}", today.format("%d %b 07:26"));
+    assert!(
+        harness.query_by_label_contains(&expected).is_some(),
+        "today's sync pill must carry the date too, expected to find {expected:?}"
+    );
+}
+
+#[test]
+fn sync_pill_shows_date_for_days_old_sync() {
+    let (mut app, _tmp) = setup_app(vec![], vec![]);
+    app.last_sync_success = Some(at(2024, 3, 5, 7, 26));
+    let harness = harness_for(app);
+
+    assert!(
+        harness
+            .query_by_label_contains("Synced 05 Mar 07:26")
+            .is_some(),
+        "a days-old sync must show its own date, not a bare time"
+    );
+}
+
+#[test]
+fn sync_pill_spells_the_month_out() {
+    let (mut app, _tmp) = setup_app(vec![], vec![]);
+    app.last_sync_success = Some(at(2024, 3, 5, 7, 26));
+    let harness = harness_for(app);
+
+    // "03-05" would be unreadable: day and month are indistinguishable.
+    assert!(
+        harness.query_by_label_contains("Synced 03-05").is_none(),
+        "month must be spelled out, not numeric"
+    );
+}
+
+#[test]
+fn issue_pill_omits_date_when_same_day_as_success() {
+    let (mut app, _tmp) = setup_app(vec![], vec![]);
+    app.last_sync_success = Some(at(2024, 3, 5, 7, 26));
+    app.last_sync_issue = Some((at(2024, 3, 5, 9, 40), "IBKR unavailable".into()));
+    let harness = harness_for(app);
+
+    assert!(
+        harness
+            .query_by_label_contains("09:40: IBKR unavailable")
+            .is_some(),
+        "the issue pill must be shown"
+    );
+    assert!(
+        harness.query_by_label_contains("05 Mar 09:40").is_none(),
+        "same-day issue should not repeat the date already shown by the Synced pill"
+    );
+}
+
+#[test]
+fn issue_pill_shows_date_when_on_another_day_than_success() {
+    let (mut app, _tmp) = setup_app(vec![], vec![]);
+    app.last_sync_success = Some(at(2024, 3, 5, 7, 26));
+    app.last_sync_issue = Some((at(2024, 3, 8, 9, 40), "IBKR unavailable".into()));
+    let harness = harness_for(app);
+
+    assert!(
+        harness
+            .query_by_label_contains("08 Mar 09:40: IBKR unavailable")
+            .is_some(),
+        "an issue from another day must be dated, or it reads as today's"
     );
 }

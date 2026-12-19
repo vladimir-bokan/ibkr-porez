@@ -14,8 +14,35 @@ use std::str::FromStr;
 
 // ── Helpers ─────────────────────────────────────────────────
 
+/// Points every outbound service at a closed port. Tests that need a service
+/// to answer override its URL with a local stub; the rest fail fast rather
+/// than reaching the live one.
 fn cmd() -> Command {
-    Command::cargo_bin("ibkr-porez").unwrap()
+    const CLOSED: &str = "http://127.0.0.1:1";
+    let mut command = Command::cargo_bin("ibkr-porez").unwrap();
+    command
+        .env(ibkr_porez::config::FLEX_URL_ENV, CLOSED)
+        .env(ibkr_porez::config::NBS_URL_ENV, CLOSED)
+        .env(ibkr_porez::config::HOLIDAYS_URL_ENV, CLOSED);
+    command
+}
+
+/// A stand-in Flex endpoint that always rejects, for the tests that assert how
+/// a failed fetch is reported.
+fn rejecting_flex_server() -> mockito::ServerGuard {
+    let mut server = mockito::Server::new();
+    server
+        .mock("GET", mockito::Matcher::Regex(r"^/SendRequest\?".into()))
+        .with_status(200)
+        .with_body(
+            "<FlexStatementResponse>\
+               <Status>Fail</Status>\
+               <ErrorCode>1015</ErrorCode>\
+               <ErrorMessage>Token is invalid</ErrorMessage>\
+             </FlexStatementResponse>",
+        )
+        .create();
+    server
 }
 
 fn setup_env() -> (tempfile::TempDir, PathBuf) {
@@ -96,6 +123,7 @@ fn make_trade(
         open_price: open_price.map(|p| Decimal::from_str(p).unwrap()),
         exchange_rate: Some(r),
         amount_rsd: Some(amt * r),
+        action_id: None,
     }
 }
 
@@ -116,6 +144,7 @@ fn make_dividend(id: &str, date: NaiveDate, symbol: &str, amount: &str, rate: &s
         open_price: None,
         exchange_rate: Some(r),
         amount_rsd: Some(amt * r),
+        action_id: None,
     }
 }
 
@@ -194,12 +223,17 @@ fn sync_with_invalid_credentials() {
     });
     std::fs::write(tmp.path().join("config.json"), config.to_string()).unwrap();
 
+    let flex = rejecting_flex_server();
+
+    // A failed IBKR fetch no longer aborts sync: it exits success, warns about
+    // the connection, and generates from whatever is stored locally.
     cmd()
         .args(["sync"])
         .env("IBKR_POREZ_CONFIG_DIR", tmp.path())
+        .env(ibkr_porez::config::FLEX_URL_ENV, flex.url())
         .assert()
         .success()
-        .stderr(predicate::str::is_empty().not());
+        .stdout(predicate::str::contains("IBKR fetch failed"));
 }
 
 #[test]
@@ -219,10 +253,12 @@ fn sync_output_dir_override() {
     std::fs::write(tmp.path().join("config.json"), config.to_string()).unwrap();
 
     let custom_output = tmp.path().join("custom-output");
+    let flex = rejecting_flex_server();
 
     cmd()
         .args(["sync", "-o", custom_output.to_str().unwrap()])
         .env("IBKR_POREZ_CONFIG_DIR", tmp.path())
+        .env(ibkr_porez::config::FLEX_URL_ENV, flex.url())
         .assert()
         .success();
 }
@@ -251,9 +287,12 @@ fn fetch_with_invalid_credentials() {
     });
     std::fs::write(tmp.path().join("config.json"), config.to_string()).unwrap();
 
+    let flex = rejecting_flex_server();
+
     cmd()
         .args(["fetch"])
         .env("IBKR_POREZ_CONFIG_DIR", tmp.path())
+        .env(ibkr_porez::config::FLEX_URL_ENV, flex.url())
         .assert()
         .success()
         .stdout(predicate::str::contains("Fetching"))
@@ -416,6 +455,60 @@ fn submit_draft_to_pending() {
 
     let decl = storage.get_declaration("sub-1").unwrap();
     assert_eq!(decl.status, DeclarationStatus::Pending);
+}
+
+#[test]
+fn submit_records_the_purs_number() {
+    let (tmp, data_dir) = setup_env();
+    let storage = Storage::with_dir(&data_dir);
+    make_draft(&storage, "sub-num");
+
+    cmd()
+        .args(["submit", "sub-num", "--number", "1234567890"])
+        .env("IBKR_POREZ_CONFIG_DIR", tmp.path())
+        .assert()
+        .success();
+
+    let decl = storage.get_declaration("sub-num").unwrap();
+    assert_eq!(decl.metadata["purs_number"], "1234567890");
+}
+
+#[test]
+fn submit_number_is_rejected_for_several_declarations() {
+    let (tmp, data_dir) = setup_env();
+    let storage = Storage::with_dir(&data_dir);
+    make_draft(&storage, "sub-a");
+    make_draft(&storage, "sub-b");
+
+    cmd()
+        .args(["submit", "sub-a", "sub-b", "--number", "1234567890"])
+        .env("IBKR_POREZ_CONFIG_DIR", tmp.path())
+        .assert()
+        .failure();
+
+    // One number cannot belong to two declarations, so neither is submitted.
+    assert_eq!(
+        storage.get_declaration("sub-a").unwrap().status,
+        DeclarationStatus::Draft
+    );
+}
+
+#[test]
+fn submit_number_must_be_digits() {
+    let (tmp, data_dir) = setup_env();
+    let storage = Storage::with_dir(&data_dir);
+    make_draft(&storage, "sub-bad");
+
+    cmd()
+        .args(["submit", "sub-bad", "--number", "12345678901234567890"])
+        .env("IBKR_POREZ_CONFIG_DIR", tmp.path())
+        .assert()
+        .failure();
+
+    assert_eq!(
+        storage.get_declaration("sub-bad").unwrap().status,
+        DeclarationStatus::Draft
+    );
 }
 
 #[test]
@@ -1161,6 +1254,7 @@ fn setup_report_env() -> (tempfile::TempDir, PathBuf) {
         open_price: None,
         exchange_rate: Some(Decimal::from_str("108.00").unwrap()),
         amount_rsd: Some(Decimal::from_str("-405.00").unwrap()),
+        action_id: None,
     };
 
     seed_transactions(&storage, &[buy, sell, div, wht]);
@@ -1542,4 +1636,63 @@ fn full_lifecycle_submit_pay_revert() {
         storage.get_declaration("life-1").unwrap().status,
         DeclarationStatus::Draft,
     );
+}
+
+// ── delete ──────────────────────────────────────────────────
+
+#[test]
+fn delete_dry_run_changes_nothing() {
+    let (tmp, data_dir) = setup_env();
+    let storage = Storage::with_dir(&data_dir);
+    make_draft(&storage, "del-1");
+
+    cmd()
+        .args(["delete", "del-1"])
+        .env("IBKR_POREZ_CONFIG_DIR", tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Dry run"));
+
+    // Untouched: still present, still a draft.
+    let decl = storage.get_declaration("del-1").unwrap();
+    assert_eq!(decl.status, DeclarationStatus::Draft);
+}
+
+#[test]
+fn delete_yes_removes_declaration() {
+    let (tmp, data_dir) = setup_env();
+    let storage = Storage::with_dir(&data_dir);
+    make_draft(&storage, "del-1");
+
+    cmd()
+        .args(["delete", "del-1", "--yes"])
+        .env("IBKR_POREZ_CONFIG_DIR", tmp.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Deleted declaration del-1"));
+
+    assert!(storage.get_declaration("del-1").is_none());
+}
+
+#[test]
+fn delete_non_draft_without_force_fails() {
+    let (tmp, data_dir) = setup_env();
+    let storage = Storage::with_dir(&data_dir);
+    make_declaration(
+        &storage,
+        "del-sub",
+        DeclarationType::Ppdg3r,
+        DeclarationStatus::Submitted,
+        None,
+    );
+
+    cmd()
+        .args(["delete", "del-sub", "--yes"])
+        .env("IBKR_POREZ_CONFIG_DIR", tmp.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("--force"));
+
+    // Not deleted.
+    assert!(storage.get_declaration("del-sub").is_some());
 }

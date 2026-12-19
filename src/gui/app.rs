@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::mpsc;
 
-use chrono::Datelike;
+use chrono::{Datelike, NaiveDate};
 
 use crate::config as app_config;
 use crate::declaration_manager::DeclarationManager;
@@ -9,7 +9,6 @@ use crate::holidays::HolidayCalendar;
 use crate::list::{ListOptions, list_declarations};
 use crate::models::{Declaration, DeclarationStatus, UserConfig};
 use crate::storage::Storage;
-use chrono::NaiveDate;
 use eframe::egui;
 use rust_decimal::Decimal;
 
@@ -17,13 +16,17 @@ use super::assessment_dialog::AssessmentDialog;
 use super::backfill_dialog::BackfillDialog;
 use super::carryforward_dialog::CarryforwardDialog;
 use super::config_dialog::ConfigDialog;
+use super::delete_dialog::DeleteDialog;
 use super::details_dialog::DetailsDialog;
 use super::import_dialog::ImportDialog;
 use super::main_window;
 use super::styles;
+use super::submit_dialog::SubmitDialog;
 use super::sync_file_dialog::SyncFileDialog;
 
-fn notify_new_declarations(count: usize) {
+// Must stay on the UI thread: macOS delivers through AppKit, which aborts the
+// process when reached from a worker.
+fn notify_new_declarations(count: u32) {
     let body = if count == 1 {
         "1 new declaration was created".to_string()
     } else {
@@ -202,6 +205,9 @@ pub struct App {
     auto_sync_tx: mpsc::Sender<()>,
     auto_sync_rx: mpsc::Receiver<()>,
     scheduler_started: bool,
+    /// `None` in production. Pinned in tests so they depend on neither the
+    /// runner's clock nor its timezone.
+    pub auto_sync_window_override: Option<bool>,
     pub export_channel: Option<(
         mpsc::Sender<BackgroundResult>,
         mpsc::Receiver<BackgroundResult>,
@@ -218,6 +224,8 @@ pub struct App {
     pub assessment_dialog: Option<AssessmentDialog>,
     pub carryforward_dialog: Option<CarryforwardDialog>,
     pub backfill_dialog: Option<BackfillDialog>,
+    pub delete_dialog: Option<DeleteDialog>,
+    pub submit_dialog: Option<SubmitDialog>,
     pub error_dialog: Option<String>,
     pub show_import_hint: bool,
     pub confirm_discard_config: bool,
@@ -280,6 +288,7 @@ impl App {
             auto_sync_tx,
             auto_sync_rx,
             scheduler_started: false,
+            auto_sync_window_override: None,
             export_channel: None,
             exporting_ids: std::collections::HashSet::new(),
             progress_text: None,
@@ -291,6 +300,8 @@ impl App {
             assessment_dialog: None,
             carryforward_dialog: None,
             backfill_dialog: None,
+            delete_dialog: None,
+            submit_dialog: None,
             error_dialog: None,
             show_import_hint,
             confirm_discard_config: false,
@@ -407,9 +418,9 @@ impl App {
         self.refresh_declarations();
     }
 
-    pub fn row_submit(&mut self, id: &str) {
+    pub fn row_submit(&mut self, id: &str, purs_number: Option<&str>) {
         let manager = DeclarationManager::new(&self.storage);
-        if let Err(e) = manager.submit(&[id]) {
+        if let Err(e) = manager.submit_with_number(&[id], purs_number) {
             self.set_error(format!("{e:#}"));
         }
         self.refresh_declarations();
@@ -637,7 +648,10 @@ impl App {
                         .last_sync_issue
                         .as_ref()
                         .is_some_and(|(dt, _)| dt.date() == now.date());
-                if !self.bg_busy && !already_failed_fatally_today {
+                let window_open = self
+                    .auto_sync_window_override
+                    .unwrap_or_else(|| auto_sync_window_open(chrono::Utc::now(), now.date()));
+                if !self.bg_busy && !already_failed_fatally_today && window_open {
                     self.start_sync(false);
                 }
             } else {
@@ -796,26 +810,41 @@ impl App {
         let now = chrono::Local::now().naive_local();
         match result {
             Ok(r) => {
-                let _ = self.storage.set_last_sync_success(now);
-                self.last_sync_success = Some(now);
-                self.last_sync_fatal = false;
-                if let Some(msg) = &r.income_error {
-                    let _ = self.storage.set_last_sync_issue(now, msg);
-                    self.last_sync_issue = Some((now, msg.clone()));
-                } else {
-                    let _ = self.storage.clear_last_sync_issue();
-                    self.last_sync_issue = None;
-                }
-                self.holidays = load_holidays(&self.config);
-                self.warning_banner = check_holiday_warning(&self.holidays);
-
+                // Declarations were generated and persisted regardless of the
+                // fetch outcome; surface them either way.
                 let count = r.created_declarations.len();
                 if count > 0 {
                     let count_u32 = u32::try_from(count).unwrap_or(u32::MAX);
                     let _ = self.storage.add_pending_new_declarations(count_u32);
                     self.pending_new_declarations = self.storage.get_pending_new_declarations();
-                    notify_new_declarations(count);
                 }
+
+                if let Some(fetch_err) = &r.fetch_error {
+                    // Generation ran from stored transactions, but the IBKR
+                    // fetch failed — keep the daily auto-sync retrying for fresh
+                    // data instead of marking today a success.
+                    let (display_message, should_retry) =
+                        classify_sync_error(fetch_err, self.synced_today());
+                    let _ = self.storage.set_last_sync_issue(now, &display_message);
+                    self.last_sync_issue = Some((now, display_message));
+                    self.last_sync_fatal = !should_retry;
+                } else {
+                    let _ = self.storage.set_last_sync_success(now);
+                    self.last_sync_success = Some(now);
+                    self.last_sync_fatal = false;
+                    if r.income_notices.is_empty() {
+                        let _ = self.storage.clear_last_sync_issue();
+                        self.last_sync_issue = None;
+                    } else {
+                        // One short string only: an NBS outage produces a
+                        // notice per group. The detail is in the CLI.
+                        let msg = income_notice_summary(r.income_notices.len());
+                        let _ = self.storage.set_last_sync_issue(now, &msg);
+                        self.last_sync_issue = Some((now, msg));
+                    }
+                }
+                self.holidays = load_holidays(&self.config);
+                self.warning_banner = check_holiday_warning(&self.holidays);
             }
             Err(e) => {
                 let (display_message, should_retry) = classify_sync_error(&e, self.synced_today());
@@ -842,6 +871,35 @@ const IBKR_REASONS: &[(&str, &str)] = &[
     ("1017", "IBKR reference code expired"),
     ("1020", "Flex token or Query ID rejected"),
 ];
+/// Hour in New York after which IBKR has finished processing the previous
+/// trading day, so a Flex Query can return it.
+const REPORT_READY_HOUR_ET: u32 = 1;
+
+/// Whether the daily auto-sync may attempt yet. The cycle is keyed to the
+/// local day, but the report's availability is keyed to New York, so the
+/// window opens at `REPORT_READY_HOUR_ET` on `local_date` — which in Belgrade
+/// lands mid-morning rather than just after local midnight.
+#[must_use]
+pub fn auto_sync_window_open(now: chrono::DateTime<chrono::Utc>, local_date: NaiveDate) -> bool {
+    use chrono::TimeZone;
+
+    let Some(ready_at) = local_date.and_hms_opt(REPORT_READY_HOUR_ET, 0, 0) else {
+        return true;
+    };
+    match chrono_tz::America::New_York.from_local_datetime(&ready_at) {
+        chrono::LocalResult::None => true,
+        chrono::LocalResult::Single(t) => now >= t,
+        chrono::LocalResult::Ambiguous(earliest, _) => now >= earliest,
+    }
+}
+
+fn income_notice_summary(count: usize) -> String {
+    if count == 1 {
+        "1 income group pending".to_string()
+    } else {
+        format!("{count} income groups pending")
+    }
+}
 
 /// Every error is retried automatically at least once a day, so the message
 /// never claims "won't retry" — only whether it's hourly (now) or tomorrow.
@@ -858,6 +916,11 @@ fn classify_sync_error(e: &str, synced_today: bool) -> (String, bool) {
         || e.contains("IBKR API Error 1019:")
     {
         ("Flex Query temporarily unavailable".to_string(), true)
+    } else if e.contains("IBKR API Error 1025:") {
+        (
+            "IBKR temporarily blocked requests after repeated failures".to_string(),
+            true,
+        )
     } else if e.contains("IBKR SendRequest failed")
         || e.contains("IBKR GetStatement request failed")
         || e.contains("IBKR SendRequest HTTP error")
@@ -918,6 +981,8 @@ impl App {
             assessment_dialog: None,
             carryforward_dialog: None,
             backfill_dialog: None,
+            delete_dialog: None,
+            submit_dialog: None,
             error_dialog: None,
             show_import_hint: false,
             confirm_discard_config: false,
@@ -929,6 +994,7 @@ impl App {
             auto_sync_tx,
             auto_sync_rx,
             scheduler_started: true,
+            auto_sync_window_override: Some(true),
         }
     }
 
@@ -1048,7 +1114,11 @@ impl App {
             });
         }
 
+        let pending_before = self.pending_new_declarations;
         self.poll_background();
+        if self.pending_new_declarations > pending_before {
+            notify_new_declarations(self.pending_new_declarations - pending_before);
+        }
 
         let modal_open = self.config_dialog.is_some()
             || self.import_dialog.is_some()
@@ -1057,6 +1127,8 @@ impl App {
             || self.assessment_dialog.is_some()
             || self.carryforward_dialog.is_some()
             || self.backfill_dialog.is_some()
+            || self.delete_dialog.is_some()
+            || self.submit_dialog.is_some()
             || self.error_dialog.is_some()
             || self.confirm_force_sync
             || self.confirm_discard_config;
@@ -1100,6 +1172,10 @@ impl App {
                 self.backfill_dialog = None;
             } else if self.carryforward_dialog.is_some() {
                 self.carryforward_dialog = None;
+            } else if self.delete_dialog.is_some() {
+                self.delete_dialog = None;
+            } else if self.submit_dialog.is_some() {
+                self.submit_dialog = None;
             } else if self.details_dialog.is_some() {
                 self.details_dialog = None;
             } else if self.sync_file_dialog.is_some() {
@@ -1122,6 +1198,8 @@ impl App {
         super::assessment_dialog::show(ctx, self);
         super::carryforward_dialog::show(ctx, self);
         super::backfill_dialog::show(ctx, self);
+        super::delete_dialog::show(ctx, self);
+        super::submit_dialog::show(ctx, self);
 
         self.show_modal_dialogs(ctx);
     }

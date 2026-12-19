@@ -81,6 +81,45 @@ declaration currently being created. Re-running sync for a period that
 already has a saved declaration does not consume carryforward again
 (idempotent).
 
+## Reconciling Prior-Loss Use with the Assessment
+
+A declaration's carryforward snapshot is a provisional estimate: the tax
+authority decides how much prior loss the declaration actually used. The
+original estimate stays recorded unchanged; the prior-loss use established by
+the assessment is recorded separately, per originating vintage, and
+`show` displays both.
+
+- An assessment establishes zero prior-loss use when the period has no gain to
+  offset: the recognized gain is zero or a capital loss is recognized. The
+  provisional deductions are then returned to the vintages they came from.
+- A tax amount alone (even zero) or a positive recognized gain does not
+  establish how much prior loss was used — an earlier loss may have covered a
+  gain — so the ledger keeps the provisional deductions. Correcting an
+  assessment so that it no longer establishes zero use reapplies them.
+- The ledger always tracks which deductions of each declaration its balances
+  reflect, written together with the balances. Recording an assessment again,
+  or retrying after a failed write, applies only the difference between the
+  reflected and the established deductions, never the same correction twice.
+- A correction that would push a vintage's remaining balance below zero or
+  above its recognized amount is refused and nothing is changed.
+- Reverting an assessed declaration to draft reapplies its original
+  deductions and discards the recognized gain/loss and the established
+  prior-loss use, so a later assessment starts from the original estimate.
+
+## Declaring Carryforward in the PPDG-3R XML
+
+The official PPDG-3R form has a dedicated part 7 (kapitalni gubici) where the
+taxpayer declares losses recognized by prior tax-authority rulings — the
+authority does not apply them unless declared. The generated XML therefore
+includes one part-7 row per eligible vintage: the ruling reference and date
+(taken from the origin declaration's assessment, falling back to the vintage)
+and the vintage's remaining balance. The utvrđivanje section reports the
+applied prior-loss amount and the carryforward-adjusted tax base and tax.
+Declarations with no eligible vintages omit part 7 entirely.
+
+The ePorezi XML schema is not published; the part-7 element names were
+captured from an XML saved off the portal with part 7 filled in manually.
+
 ## Visibility
 
 - CLI: `ibkr-porez carryforward` lists all vintages with their recognized and
@@ -92,6 +131,33 @@ already has a saved declaration does not consume carryforward again
   audit trail is recorded permanently once the declaration is created.
 - GUI: the burger menu has a read-only "Capital loss carryforward..." view
   showing the same vintage list and statuses as the CLI command.
+
+## Deletion
+
+A declaration can be deleted, which restores the ledger to the state before it
+existed. Deleting a PPDG-3R returns to their vintages the carryforward
+deductions the ledger still reflects for it (the assessed ones once an
+assessment has reconciled them, otherwise the original estimate), and removes
+its own recognized-loss vintage (if any). An interrupted deletion can be
+retried without returning anything twice. To rebuild
+a deleted declaration, `sync` regenerates it from the locally stored
+transactions.
+
+For a PPDG-3R deletion is allowed only when no PPDG-3R for a later period
+exists, because carryforward flows forward in time: deleting an earlier gains
+declaration would leave every later one referencing carryforward that no longer
+matches the ledger. PP-OPO income declarations are independent of one another
+and may be deleted regardless of age.
+
+A declaration's own recognized-loss vintage can only be removed while unconsumed
+— since no later PPDG-3R exists it cannot have been consumed, and if the ledger
+says otherwise deletion refuses to proceed. Removing that vintage drops the
+recognized-loss record, so the assessment must be re-entered if the declaration
+is rebuilt.
+
+This is also the mechanism for correcting an already-consumed prior assessment:
+deleting the later declaration frees the carryforward, after which the earlier
+declaration's assessment can be re-entered and the later one rebuilt via `sync`.
 
 ## Out of Scope
 

@@ -153,7 +153,7 @@ fn sync_pills(ui: &mut egui::Ui, app: &App) {
     if let Some(success) = app.last_sync_success {
         styles::pill(
             ui,
-            &format!("Synced {}", format_last_success(success, synced_today)),
+            &format!("Synced {}", success.format("%d %b %H:%M")),
             styles::MUTED,
             Some(styles::GREEN),
         );
@@ -161,10 +161,13 @@ fn sync_pills(ui: &mut egui::Ui, app: &App) {
 
     if let Some((at, msg)) = visible_issue {
         let (reason, hint) = split_sync_issue(msg);
-        let fmt = if app.last_sync_success.is_some() {
+        let same_day_as_success = app
+            .last_sync_success
+            .is_some_and(|success| success.date() == at.date());
+        let fmt = if same_day_as_success {
             "%H:%M"
         } else {
-            "%Y-%m-%d %H:%M"
+            "%d %b %H:%M"
         };
         styles::pill(
             ui,
@@ -178,18 +181,6 @@ fn sync_pills(ui: &mut egui::Ui, app: &App) {
         }
     } else if synced_today {
         styles::pill(ui, "Next sync tomorrow", styles::MUTED, None);
-    }
-}
-
-/// Formats the last successful sync time, using "yesterday HH:MM" for syncs
-/// exactly one day old and the full date otherwise.
-fn format_last_success(success: chrono::NaiveDateTime, synced_today: bool) -> String {
-    if synced_today {
-        success.format("%H:%M").to_string()
-    } else if chrono::Local::now().date_naive() - success.date() == chrono::Duration::days(1) {
-        format!("yesterday {}", success.format("%H:%M"))
-    } else {
-        success.format("%Y-%m-%d %H:%M").to_string()
     }
 }
 
@@ -966,7 +957,9 @@ fn declaration_table(ui: &mut egui::Ui, app: &mut App) {
     }
     if let Some(act) = action {
         match act {
-            RowAction::Submit(id) => app.row_submit(&id),
+            RowAction::Submit(id) => {
+                app.submit_dialog = Some(super::submit_dialog::SubmitDialog::new(id));
+            }
             RowAction::Pay(id) => app.row_pay(&id),
             RowAction::Revert(id) => app.row_revert(&id),
             RowAction::SetTax(id) => {
@@ -979,6 +972,12 @@ fn declaration_table(ui: &mut egui::Ui, app: &mut App) {
                 ));
             }
             RowAction::Export(id) => app.row_export(id),
+            RowAction::Delete(id) => match crate::delete::plan_deletion(&app.storage, &id) {
+                Ok(plan) => {
+                    app.delete_dialog = Some(super::delete_dialog::DeleteDialog::new(plan));
+                }
+                Err(e) => app.set_error(format!("{e:#}")),
+            },
         }
     }
 }
@@ -1020,6 +1019,7 @@ enum RowAction {
     Revert(String),
     SetTax(String),
     Export(String),
+    Delete(String),
 }
 
 /// Ghost button sized for a table cell; `accent` tints the primary action.
@@ -1046,6 +1046,12 @@ fn row_actions(
 
     // Laid out right-to-left, so this reads bottom-up on screen: the
     // least important action is declared first.
+    ui.add_enabled_ui(!app.bg_busy, |ui| {
+        if cell_button(ui, "Delete", None) {
+            *action = Some(RowAction::Delete(id.clone()));
+        }
+    });
+
     let exporting = app.exporting_ids.contains(id);
     ui.add_enabled_ui(!exporting, |ui| {
         let label = if exporting { "Exporting..." } else { "Export" };

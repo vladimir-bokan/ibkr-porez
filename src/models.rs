@@ -217,6 +217,8 @@ pub struct Transaction {
     pub exchange_rate: Option<Decimal>,
     #[serde(default, deserialize_with = "deserialize_decimal_opt")]
     pub amount_rsd: Option<Decimal>,
+    #[serde(default)]
+    pub action_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -379,7 +381,7 @@ pub struct DeclarationsFile {
 }
 
 /// The most recent problem noticed since the last successful sync —
-/// either a fetch failure or an `income_error` from an otherwise-successful sync.
+/// either a fetch failure or income notices from an otherwise-successful sync.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SyncIssue {
     pub at: String,
@@ -592,9 +594,30 @@ pub struct CarryforwardSource {
     pub amount_used: Decimal,
 }
 
+/// One row of PPDG-3R form part 7 (kapitalni gubici iz ranijih godina):
+/// a prior recognized loss declared with its tax-authority ruling details.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PriorRecognizedLoss {
+    pub assessment_reference: Option<String>,
+    pub assessment_date: Option<NaiveDate>,
+    pub remaining_loss_rsd: Decimal,
+}
+
 /// Top-level structure of `capital_losses.json`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct CarryforwardLedger {
     #[serde(default)]
     pub vintages: Vec<CarryforwardVintage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reflected_deductions: Vec<ReflectedDeductions>,
+}
+
+/// Prior-loss deductions of one declaration that the ledger balances reflect,
+/// once they differ from what the declaration originally deducted. Keyed by
+/// creation time too, because declaration ids are reused after deletion.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct ReflectedDeductions {
+    pub declaration_id: String,
+    pub declaration_created_at: NaiveDateTime,
+    pub sources: Vec<CarryforwardSource>,
 }

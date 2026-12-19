@@ -62,7 +62,7 @@ impl Storage {
             declarations_file: data_dir.join(DECLARATIONS_FILENAME),
             capital_losses_file: data_dir.join(CAPITAL_LOSSES_FILENAME),
             declarations_dir: data_dir.join(DECLARATIONS_DIR),
-            flex_queries_dir: app_data_dir.join(FLEX_QUERIES_DIR),
+            flex_queries_dir: data_dir.join(FLEX_QUERIES_DIR),
             data_dir,
         };
         s.ensure_dirs();
@@ -344,6 +344,29 @@ impl Storage {
         self.save_declarations_file(&file)
     }
 
+    pub fn delete_declaration(&self, declaration_id: &str) -> Result<()> {
+        let mut file = self.load_declarations_file();
+
+        let mut declarations: Vec<Declaration> = file
+            .declarations
+            .iter()
+            .filter_map(|v| serde_json::from_value(v.clone()).ok())
+            .collect();
+
+        let before = declarations.len();
+        declarations.retain(|d| d.declaration_id != declaration_id);
+        if declarations.len() == before {
+            anyhow::bail!("declaration {declaration_id} not found");
+        }
+
+        file.declarations = declarations
+            .iter()
+            .filter_map(|d| serde_json::to_value(d).ok())
+            .collect();
+
+        self.save_declarations_file(&file)
+    }
+
     #[must_use]
     pub fn get_declarations(
         &self,
@@ -469,7 +492,8 @@ impl Storage {
     // Carryforward
     // =======================================================================
 
-    fn load_carryforward_ledger(&self) -> CarryforwardLedger {
+    #[must_use]
+    pub fn load_carryforward_ledger(&self) -> CarryforwardLedger {
         if !self.capital_losses_file.exists() {
             return CarryforwardLedger::default();
         }
@@ -479,9 +503,13 @@ impl Storage {
         }
     }
 
-    fn save_carryforward_ledger(&self, ledger: &CarryforwardLedger) -> Result<()> {
+    /// Balances and reflected-deduction records must land together, so a torn
+    /// write is avoided by writing a sibling file and renaming it over.
+    pub fn save_carryforward_ledger(&self, ledger: &CarryforwardLedger) -> Result<()> {
         let json = serde_json::to_string_pretty(ledger)?;
-        std::fs::write(&self.capital_losses_file, &json)?;
+        let tmp = self.capital_losses_file.with_extension("json.tmp");
+        std::fs::write(&tmp, &json)?;
+        std::fs::rename(&tmp, &self.capital_losses_file)?;
         Ok(())
     }
 

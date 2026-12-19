@@ -78,6 +78,17 @@ Does the same as [fetch](#fetch-data-fetch):
 
 Then creates all necessary declarations for the last 45 days (if they haven't been created already).
 
+Income that reaches the application late — after a failed connection, a missing exchange rate, or simply because IBKR reported it a few days after the fact — is picked up by the next `sync` while its date is still inside those 45 days. Nothing records "already synced up to here", so late data is never skipped.
+
+Income older than that is not declared on the application's own initiative: its filing deadline has passed, so filing it is your decision. Ask for it explicitly by widening the window:
+
+```bash
+# declare undeclared income of the last 400 days
+ibkr-porez sync --lookback 400
+```
+
+> 💡 If the connection to IBKR fails, `sync` still creates declarations from the transactions already stored locally and prints a warning; it exits successfully, and in the GUI keeps retrying for fresh data on the next cycle.
+
 You can then [Manage created declarations](#declaration-management).
 
 > 💡 If you ran `sync` for the first time and it created declarations that you already submitted before starting to use the application,
@@ -99,6 +110,16 @@ Does everything `sync` does — saves transactions, generates all necessary decl
 See [how to download the Flex Query XML ↗](ibkr.md#download-flex-query-xml-for-sync---file).
 
 In the GUI, the same option is available in the **☰** hamburger menu as **Sync from Flex Query XML…**.
+
+### Amended Declarations
+
+The tax withheld abroad on a distribution is not final. After a year closes, a US fund reports the final tax character of that year's distributions to the broker, which reverses the tax it took — a Treasury ETF whose distribution turns out to be an interest-related dividend is the usual case — and withholds anew if the corrected character calls for it. This happens between a few weeks and roughly fifteen months after the payment.
+
+When the amounts behind a PP OPO that `sync` has already created change, the next `sync` generates an amendment (измењена пријава). It is an ordinary declaration in every respect: it appears in [list](#list-declarations-list), gets its own XML in the output folder, and is submitted and paid like any other. Under the "Created declaration" line, `sync` prints the date of income realization and the original's number — the two things that locate the original in the ePorezi table.
+
+The amendment has to be filed: it replaces the original return. If you recorded the original's number with [`submit --number`](#submit-declaration-submit), it is already in the document; otherwise you fill it in at ePorezi, finding the original by its date of income realization.
+
+The comparison is made in the income's own currency, so a changed exchange rate never produces an amendment. `sync` looks for such changes back to 1 January of the previous year, whatever window governs the creation of new declarations.
 
 ## View Statistics (`stat`)
 
@@ -131,6 +152,22 @@ To select a different declaration type or time period, see the documentation
 ```bash
 ibkr-porez report --help
 ```
+
+### PP OPO for a Period (`report --type income`)
+
+```bash
+# income of the current month so far
+ibkr-porez report --type income
+
+# an explicit period
+ibkr-porez report --type income --start 2025-07-01 --end 2025-12-31
+```
+
+Writes one PP OPO XML per income group into the output folder and does nothing else: no declaration is recorded, so these files do not appear in [list](#list-declarations-list), are not checked against what [sync](#sync-data-and-create-declarations-sync) has already created, and never produce amendments. Declarations you intend to track come from `sync`.
+
+A group whose withholding tax has not arrived yet is not written. Instead the command prints from which date it will be declared: tax usually posts within days of the income, and a document carrying a credit the broker has not finished computing is worth waiting for. Once that date passes, the group is written with a zero credit and the full 15% due — which is what you file if the tax never arrives at all.
+
+`--force` does not shorten that wait. It means only "generate with approximate data": where the National Bank has no exchange rate for a date, the nearest cached one is used, and where holiday data for the year is missing, the due date is computed from weekdays alone.
 
 ## Declaration Management
 
@@ -187,6 +224,9 @@ Displays:
 ### Submit Declaration (`submit`)
 ```bash
 ibkr-porez submit <id> [<id> ...]
+
+# record the number the tax portal assigned to the declaration
+ibkr-porez submit <id> --number 1234567890
 ```
 
 Marks the declaration as submitted (imported to the tax portal).
@@ -197,6 +237,10 @@ Behavior depends on declaration type:
 *   `PP OPO` after `submit`:
     *   moves to `submitted` if tax is due;
     *   moves directly to `finalized` if tax due is `0`.
+
+`--number` records the declaration's number at the tax portal — 1 to 19 digits, for one declaration at a time. If the declaration is later [amended](#amended-declarations), the amendment carries this number so the authority can tell which return it replaces. Without it the amendment is still generated, and you fill the number in at ePorezi.
+
+In the GUI, the **Submit** button opens a confirmation dialog with the same optional field.
 
 ### Pay Declaration (`pay`)
 ```bash
@@ -246,15 +290,24 @@ application's calculated values and may differ from them (due to CPI
 adjustments or the tax authority's methodology). A single assessment cannot
 recognize both a gain and a loss.
 
-`--reference`, `--date`, and `--notes` are optional details about the
-assessment decision (reference number, date, notes), shown in
-[show](#view-declaration-details-show).
+`--reference`, `--date`, and `--notes` are details about the assessment
+decision (reference number, date, notes). They are shown in
+[show](#view-declaration-details-show), and for a recognized loss the ruling
+number and date are also filled into part 7 of future PPDG-3R declarations
+(see [capital loss carryforward](#capital-loss-carryforward-carryforward)),
+so it is worth recording them.
 
 If the assessment recognizes a loss (`--loss` greater than zero), an entry is
 created (or updated) in the
 [capital loss carryforward](#capital-loss-carryforward-carryforward) registry.
 The carryforward is always based on the loss recognized by the tax authority,
 not the calculated one.
+
+If the declaration provisionally used earlier carried-forward losses and the
+assessment shows the period had no gain to offset (`--gain 0` or a `--loss`
+greater than zero), that provisional use is returned to the earlier losses.
+`show` keeps the original estimate next to the assessed use. Running the same
+`assess` again changes nothing further.
 
 > ⚠️ Once a carried-forward loss has been at least partially used by a
 > subsequent declaration, the recognized loss can no longer be changed via
@@ -287,6 +340,20 @@ used and remaining afterwards. The amount is deducted from the registry once
 — when the declaration is saved; re-running `sync` for the same period does
 not deduct it again.
 
+Carried-forward losses are also declared in the declaration itself: the
+PPDG-3R XML fills in form part 7 ("Kapitalni gubici") — one row per active
+carryforward, with the tax authority's ruling number and date (7.2/7.3) and
+the remaining loss amount (7.4). The final `Osnovica` and `PorezZaUplatu` in
+the XML also reflect the applied carryforward. Declaring the loss in part 7
+is the taxpayer's responsibility — without it the tax authority will not
+apply it in the assessment.
+
+The ruling number and date come from
+[assess](#record-assessed-tax-assess) (`--reference` and `--date`). If they
+are not recorded, fields 7.2/7.3 stay empty in the XML and `report` prints a
+warning — record them with `assess` and regenerate the report, or fill in
+those fields manually on the portal.
+
 ### Export Declaration (`export`)
 ```bash
 ibkr-porez export <declaration_id>
@@ -305,6 +372,32 @@ ibkr-porez revert <id> [<id> ...] --to submitted
 ```
 
 Reverts declaration status.
+
+Reverting a PPDG-3R to draft also discards the figures recorded by `assess`:
+the recognized gain and loss are cleared, the declaration's own carried-forward
+loss is removed, and earlier losses it provisionally used are deducted again
+as originally estimated. This is refused if a later declaration has already
+used that loss. After resubmitting, run `assess` again.
+
+### Delete Declaration (`delete`)
+```bash
+# Preview the plan (changes nothing)
+ibkr-porez delete <id>
+
+# Delete the declaration
+ibkr-porez delete <id> --yes
+
+# Allow deleting a non-draft declaration
+ibkr-porez delete <id> --yes --force
+```
+
+Deletes a declaration and undoes its carryforward-ledger effects: any carryforward it consumed is returned to the source vintages, and its own recognized-loss vintage (created by `assess`) is removed. If you deleted it to fix an error, run `sync` afterwards to rebuild the period from stored transactions — for a PP OPO whose income date is more than 45 days old, `sync --lookback N` is what reaches it.
+
+Without `--yes` it only prints what would be deleted. `--force` is required to delete a declaration that is not a draft. Only the most recent PPDG-3R can be deleted — deleting an earlier one would leave later declarations' carryforward dangling; PP OPO declarations can be deleted at any time.
+
+This is also how you correct a prior declaration's assessment that a later one already consumed: delete the later declaration (freeing the carryforward), re-run `assess` on the earlier one, then `sync` to rebuild.
+
+In the GUI the same action is available as the **Delete** button in the declaration's row: it opens a confirmation dialog (replacing `--yes`) with a **Force** checkbox for non-draft declarations.
 
 ### Attach File to Declaration (`attach`)
 ```bash
