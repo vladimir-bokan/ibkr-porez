@@ -70,40 +70,40 @@ pub fn apply(ctx: &egui::Context) {
     v.hyperlink_color = TEAL;
     v.warn_fg_color = AMBER;
     v.error_fg_color = RED;
-    v.window_stroke = Stroke::new(1.0, LINE_STRONG);
+    v.window_stroke = Stroke::new(1.0_f32, LINE_STRONG);
     v.window_corner_radius = CornerRadius::same(10);
     v.menu_corner_radius = CornerRadius::same(8);
     v.window_shadow = egui::epaint::Shadow::NONE;
     v.popup_shadow = egui::epaint::Shadow::NONE;
     v.selection.bg_fill = ROW_SELECTED;
-    v.selection.stroke = Stroke::new(1.0, TEAL);
+    v.selection.stroke = Stroke::new(1.0_f32, TEAL);
 
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = SURFACE;
     w.noninteractive.weak_bg_fill = SURFACE;
-    w.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+    w.noninteractive.bg_stroke = Stroke::new(1.0_f32, LINE);
+    w.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT);
     w.noninteractive.corner_radius = CornerRadius::same(5);
     w.noninteractive.expansion = 0.0;
 
     w.inactive = w.noninteractive;
     w.inactive.bg_fill = RAISED;
     w.inactive.weak_bg_fill = RAISED;
-    w.inactive.bg_stroke = Stroke::new(1.0, LINE_STRONG);
+    w.inactive.bg_stroke = Stroke::new(1.0_f32, LINE_STRONG);
 
     w.hovered = w.inactive;
     w.hovered.bg_fill = RAISED_HI;
     w.hovered.weak_bg_fill = RAISED_HI;
-    w.hovered.bg_stroke = Stroke::new(1.0, TEAL_DIM);
+    w.hovered.bg_stroke = Stroke::new(1.0_f32, TEAL_DIM);
 
     w.active = w.inactive;
     w.active.bg_fill = TEAL_DIM;
     w.active.weak_bg_fill = TEAL_DIM;
-    w.active.bg_stroke = Stroke::new(1.0, TEAL);
-    w.active.fg_stroke = Stroke::new(1.0, Color32::from_rgb(0xea, 0xfb, 0xf8));
+    w.active.bg_stroke = Stroke::new(1.0_f32, TEAL);
+    w.active.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0xea, 0xfb, 0xf8));
 
     w.open = w.inactive;
-    w.open.bg_stroke = Stroke::new(1.0, TEAL_DIM);
+    w.open.bg_stroke = Stroke::new(1.0_f32, TEAL_DIM);
 
     let s = &mut style.spacing;
     s.item_spacing = egui::vec2(8.0, 6.0);
@@ -233,7 +233,7 @@ pub fn pill(ui: &mut egui::Ui, text: &str, fg: Color32, dot: Option<Color32>) ->
     };
     egui::Frame::new()
         .fill(SURFACE)
-        .stroke(Stroke::new(1.0, if fg == MUTED { LINE } else { fg }))
+        .stroke(Stroke::new(1.0_f32, if fg == MUTED { LINE } else { fg }))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(10, 3))
         .show(ui, |ui| {
@@ -260,7 +260,7 @@ pub fn kpi_card(
 ) {
     egui::Frame::new()
         .fill(SURFACE)
-        .stroke(Stroke::new(1.0, accent.unwrap_or(LINE)))
+        .stroke(Stroke::new(1.0_f32, accent.unwrap_or(LINE)))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
@@ -287,7 +287,7 @@ pub fn callout<R>(
     };
     egui::Frame::new()
         .fill(wash)
-        .stroke(Stroke::new(1.0, accent))
+        .stroke(Stroke::new(1.0_f32, accent))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(12, 9))
         .show(ui, |ui| {

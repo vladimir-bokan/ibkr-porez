@@ -61,7 +61,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
 
             egui::Frame::new()
                 .fill(styles::SURFACE)
-                .stroke(egui::Stroke::new(1.0, styles::LINE))
+                .stroke(egui::Stroke::new(1.0_f32, styles::LINE))
                 .corner_radius(egui::CornerRadius::same(8))
                 .inner_margin(egui::Margin::symmetric(16, 12))
                 .show(ui, |ui| {
@@ -125,7 +125,7 @@ pub fn show(ctx: &egui::Context, app: &mut App) {
                         RichText::new("Generate").color(egui::Color32::from_rgb(0xea, 0xfb, 0xf8)),
                     )
                     .fill(styles::TEAL_DIM)
-                    .stroke(egui::Stroke::new(1.0, styles::TEAL));
+                    .stroke(egui::Stroke::new(1.0_f32, styles::TEAL));
                     run = ui.add(btn).clicked();
                     cancel = ui.button("Cancel").clicked();
                 });

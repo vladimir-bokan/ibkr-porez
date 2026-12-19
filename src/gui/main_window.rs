@@ -28,7 +28,7 @@ pub fn header(ui: &mut egui::Ui, app: &mut App) {
         ui.painter().vline(
             sep.center().x,
             egui::Rangef::new(sep.center().y - 11.0, sep.center().y + 11.0),
-            Stroke::new(1.0, styles::LINE),
+            Stroke::new(1.0_f32, styles::LINE),
         );
 
         // The sync pills get whatever is left after the controls are paid
@@ -70,7 +70,7 @@ pub fn header(ui: &mut egui::Ui, app: &mut App) {
                     RichText::new(label).color(Color32::from_rgb(0xea, 0xfb, 0xf8)),
                 )
                 .fill(styles::TEAL_DIM)
-                .stroke(Stroke::new(1.0, styles::TEAL))
+                .stroke(Stroke::new(1.0_f32, styles::TEAL))
                 .min_size(egui::vec2(100.0, 30.0));
                 if ui.add(btn).clicked() {
                     app.start_sync(false);
@@ -258,7 +258,7 @@ fn no_declarations_panel(ui: &mut egui::Ui, app: &mut App) {
                             .color(Color32::from_rgb(0xea, 0xfb, 0xf8)),
                     )
                     .fill(styles::TEAL_DIM)
-                    .stroke(Stroke::new(1.0, styles::TEAL))
+                    .stroke(Stroke::new(1.0_f32, styles::TEAL))
                     .min_size(egui::vec2(0.0, 30.0));
                     generate = ui.add(btn).clicked();
                     ui.label(
@@ -328,7 +328,7 @@ fn setup_panel(ui: &mut egui::Ui, app: &mut App) {
 
                 egui::Frame::new()
                     .fill(styles::SURFACE)
-                    .stroke(Stroke::new(1.0, styles::LINE))
+                    .stroke(Stroke::new(1.0_f32, styles::LINE))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(egui::Margin::symmetric(20, 16))
                     .show(ui, |ui| {
@@ -394,7 +394,7 @@ fn setup_step(
         let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::hover());
         let c = rect.center();
         ui.painter()
-            .circle_stroke(c, 10.0, Stroke::new(1.0, accent));
+            .circle_stroke(c, 10.0, Stroke::new(1.0_f32, accent));
         if done {
             // No check glyph in the bundled proportional font — paint one.
             ui.painter().add(egui::Shape::line(
@@ -403,7 +403,7 @@ fn setup_step(
                     egui::pos2(c.x - 1.0, c.y + 2.8),
                     egui::pos2(c.x + 3.8, c.y - 3.0),
                 ],
-                Stroke::new(1.4, accent),
+                Stroke::new(1.4_f32, accent),
             ));
         } else {
             ui.painter().text(
@@ -630,7 +630,7 @@ fn filter_bar(ui: &mut egui::Ui, app: &mut App) {
     ui.horizontal(|ui| {
         egui::Frame::new()
             .fill(styles::SURFACE)
-            .stroke(Stroke::new(1.0, styles::LINE))
+            .stroke(Stroke::new(1.0_f32, styles::LINE))
             .corner_radius(CornerRadius::same(6))
             .inner_margin(egui::Margin::same(2))
             .show(ui, |ui| {
@@ -651,7 +651,7 @@ fn filter_bar(ui: &mut egui::Ui, app: &mut App) {
                             Color32::TRANSPARENT
                         })
                         .stroke(if on {
-                            Stroke::new(1.0, styles::LINE_STRONG)
+                            Stroke::new(1.0_f32, styles::LINE_STRONG)
                         } else {
                             Stroke::NONE
                         })
@@ -722,7 +722,7 @@ pub fn action_bar(ui: &mut egui::Ui, app: &mut App) {
         let apply =
             egui::Button::new(RichText::new("Apply").color(Color32::from_rgb(0xea, 0xfb, 0xf8)))
                 .fill(styles::TEAL_DIM)
-                .stroke(Stroke::new(1.0, styles::TEAL));
+                .stroke(Stroke::new(1.0_f32, styles::TEAL));
         if ui.add(apply).clicked() {
             app.apply_bulk_action();
         }
@@ -782,7 +782,8 @@ fn declaration_table(ui: &mut egui::Ui, app: &mut App) {
     ui.spacing_mut().item_spacing.y = 2.0;
     // Column separators share the row hairline's tone so the table reads as
     // rows, not as a spreadsheet grid, while staying resizable.
-    ui.style_mut().visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, styles::ROW_RULE);
+    ui.style_mut().visuals.widgets.noninteractive.bg_stroke =
+        Stroke::new(1.0_f32, styles::ROW_RULE);
 
     let table = TableBuilder::new(ui)
         .striped(true)
@@ -1028,7 +1029,7 @@ fn cell_button(ui: &mut egui::Ui, label: &str, accent: Option<(Color32, Color32)
     ui.add(
         egui::Button::new(RichText::new(label).size(11.0).color(fg))
             .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::new(1.0, border))
+            .stroke(Stroke::new(1.0_f32, border))
             .corner_radius(CornerRadius::same(4))
             .min_size(egui::vec2(0.0, 20.0)),
     )

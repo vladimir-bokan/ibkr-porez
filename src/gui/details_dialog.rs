@@ -262,7 +262,7 @@ fn plain(v: &serde_json::Value) -> String {
 fn card<R>(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
         .fill(styles::SURFACE)
-        .stroke(egui::Stroke::new(1.0, styles::LINE))
+        .stroke(egui::Stroke::new(1.0_f32, styles::LINE))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(16, 12))
         .show(ui, |ui| {
