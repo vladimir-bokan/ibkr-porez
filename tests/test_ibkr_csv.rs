@@ -172,3 +172,86 @@ fn test_parse_csv_date_with_time() {
     assert_eq!(txns.len(), 1);
     assert_eq!(txns[0].date, NaiveDate::from_ymd_opt(2023, 1, 1).unwrap());
 }
+
+/// A statement imported before the cash-row id change stored its dividends
+/// under `csv-{section}-{date}-{amount}-{currency}` with symbol `UNKNOWN`.
+/// Importing the same statement again must replace those rows, not add a
+/// second copy of each dividend and withholding.
+#[test]
+fn reimport_replaces_cash_rows_stored_under_legacy_ids() {
+    use ibkr_porez::holidays::HolidayCalendar;
+    use ibkr_porez::models::Transaction;
+    use ibkr_porez::nbs::NBSClient;
+    use ibkr_porez::storage::Storage;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let storage = Storage::with_dir(tmp.path());
+    let mut cal = HolidayCalendar::empty();
+    cal.set_fallback(true);
+    let nbs = NBSClient::with_base_url(&storage, &cal, "offline://nbs")
+        .with_retries(1, std::time::Duration::ZERO);
+
+    let date = NaiveDate::from_ymd_opt(2024, 12, 26).unwrap();
+    let legacy = |id: &str, r#type: TransactionType, amount| Transaction {
+        transaction_id: id.to_string(),
+        date,
+        r#type,
+        symbol: "UNKNOWN".to_string(),
+        description: String::new(),
+        quantity: rust_decimal::Decimal::ZERO,
+        price: rust_decimal::Decimal::ZERO,
+        amount,
+        currency: Currency::USD,
+        open_date: None,
+        open_price: None,
+        exchange_rate: None,
+        amount_rsd: None,
+        action_id: None,
+    };
+    // The old ids collided, so of VOOG and VUG only one row was stored.
+    storage
+        .save_transactions(&[
+            legacy(
+                "csv-Dividends-2024-12-26-0.53-USD",
+                TransactionType::Dividend,
+                dec!(0.53),
+            ),
+            legacy(
+                "csv-Withholding Tax-2024-12-26--0.08-USD",
+                TransactionType::WithholdingTax,
+                dec!(-0.08),
+            ),
+        ])
+        .unwrap();
+
+    let csv = "\
+Dividends,Header,Data,Currency,Date,Amount,Description\n\
+Dividends,Data,Data,USD,2024-12-26,0.53,\"VOOG(US9219325050) Payment in Lieu of Dividend (Ordinary Dividend)\"\n\
+Dividends,Data,Data,USD,2024-12-26,0.53,\"VUG(US9229087369) Payment in Lieu of Dividend (Ordinary Dividend)\"\n\
+Withholding Tax,Header,Data,Currency,Date,Amount,Description\n\
+Withholding Tax,Data,Data,USD,2024-12-26,-0.08,\"VOOG(US9219325050) Payment in Lieu of Dividend - US Tax\"\n";
+
+    let result = ibkr_porez::import::import_from_reader(&storage, &nbs, csv.as_bytes()).unwrap();
+
+    let stored = storage.load_transactions();
+    let mut symbols: Vec<(&str, TransactionType)> = stored
+        .iter()
+        .map(|t| (t.symbol.as_str(), t.r#type.clone()))
+        .collect();
+    symbols.sort_by_key(|(symbol, kind)| (*symbol, format!("{kind:?}")));
+    assert_eq!(
+        symbols,
+        vec![
+            ("VOOG", TransactionType::Dividend),
+            ("VOOG", TransactionType::WithholdingTax),
+            ("VUG", TransactionType::Dividend),
+        ],
+        "legacy rows are replaced, and the row the old ids lost is added"
+    );
+    assert_eq!((result.inserted, result.updated), (1, 2));
+
+    // A second import of the same statement changes nothing.
+    let again = ibkr_porez::import::import_from_reader(&storage, &nbs, csv.as_bytes()).unwrap();
+    assert_eq!((again.inserted, again.updated), (0, 0));
+    assert_eq!(storage.load_transactions().len(), 3);
+}

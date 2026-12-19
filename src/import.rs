@@ -36,7 +36,8 @@ pub fn import_from_reader<R: Read>(
     }
 
     let transaction_count = transactions.len();
-    let (inserted, updated) = storage.save_transactions(&transactions)?;
+    let (inserted, updated) =
+        storage.save_transactions_superseding(&transactions, &parsed.superseded_ids)?;
     info!(
         inserted,
         updated,

@@ -1,7 +1,7 @@
 use anyhow::Result;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::BufRead;
 use std::str::FromStr;
 use tracing::debug;
@@ -22,6 +22,10 @@ pub fn parse_csv_activity<R: BufRead>(reader: R) -> Result<Vec<Transaction>> {
 pub struct ParsedStatement {
     pub transactions: Vec<Transaction>,
     pub splits: Vec<SplitEvent>,
+    /// Ids that this statement's cash rows had under the older id scheme,
+    /// `csv-{section}-{date}-{amount}-{currency}`. A stored row with one of
+    /// these ids is the same cash row, so the import must replace it.
+    pub superseded_ids: HashSet<String>,
 }
 
 pub fn parse_csv_statement<R: BufRead>(reader: R) -> Result<ParsedStatement> {
@@ -32,6 +36,7 @@ pub fn parse_csv_statement<R: BufRead>(reader: R) -> Result<ParsedStatement> {
 
     let mut transactions = Vec::new();
     let mut splits: Vec<SplitEvent> = Vec::new();
+    let mut superseded_ids: HashSet<String> = HashSet::new();
     let mut trades_header: Option<HashMap<String, usize>> = None;
     let mut divs_header: Option<HashMap<String, usize>> = None;
     let mut actions_header: Option<HashMap<String, usize>> = None;
@@ -73,8 +78,9 @@ pub fn parse_csv_statement<R: BufRead>(reader: R) -> Result<ParsedStatement> {
                 }
                 "Dividends" | "Withholding Tax" => {
                     if let Some(ref header) = divs_header
-                        && let Some(t) = parse_dividend_row(&record, header, section)
+                        && let Some((t, legacy_id)) = parse_dividend_row(&record, header, section)
                     {
+                        superseded_ids.extend(legacy_id);
                         transactions.push(t);
                     }
                 }
@@ -99,6 +105,7 @@ pub fn parse_csv_statement<R: BufRead>(reader: R) -> Result<ParsedStatement> {
     Ok(ParsedStatement {
         transactions,
         splits,
+        superseded_ids,
     })
 }
 
@@ -216,11 +223,13 @@ pub(crate) fn with_commission(price: Decimal, quantity: Decimal, commission: Dec
     }
 }
 
+/// Returns the row and, when its id is generated, the id the older scheme
+/// gave the same row.
 fn parse_dividend_row(
     record: &csv::StringRecord,
     header: &HashMap<String, usize>,
     section: &str,
-) -> Option<Transaction> {
+) -> Option<(Transaction, Option<String>)> {
     let dt_str = get_field(record, header, "Date")?;
     let amount_str = get_field(record, header, "Amount")?;
     let curr_str = get_field(record, header, "Currency")?;
@@ -245,7 +254,15 @@ fn parse_dividend_row(
         TransactionType::WithholdingTax
     };
 
-    let tx_id = get_field(record, header, "Transaction ID").map_or_else(
+    let broker_id = get_field(record, header, "Transaction ID");
+    // Stored rows from earlier imports have this id. The new id below does
+    // not match it, and `merge_transactions` also misses the row by key,
+    // because the symbol changed from `UNKNOWN` to the parsed ticker.
+    let legacy_id = broker_id
+        .is_none()
+        .then(|| format!("csv-{section}-{dt_str}-{amount_str}-{curr_str}"));
+
+    let tx_id = broker_id.map_or_else(
         // Section, date, amount and currency do not identify a cash row.
         // IBKR pays a dividend and a payment-in-lieu on the same day for the
         // same holding, and two ETFs can pay the same cent amount on the same
@@ -262,7 +279,7 @@ fn parse_dividend_row(
         String::from,
     );
 
-    Some(Transaction {
+    let txn = Transaction {
         transaction_id: tx_id,
         date,
         r#type: tx_type,
@@ -277,7 +294,8 @@ fn parse_dividend_row(
         exchange_rate: None,
         amount_rsd: None,
         action_id: None,
-    })
+    };
+    Some((txn, legacy_id))
 }
 
 fn parse_csv_date(s: &str) -> Option<NaiveDate> {
@@ -295,6 +313,31 @@ fn parse_csv_date(s: &str) -> Option<NaiveDate> {
 mod tests {
     use super::*;
     use rust_decimal_macros::dec;
+
+    /// A generated cash-row id reports the id the older scheme gave the same
+    /// row, so the import can replace a stored copy. A broker id never changed,
+    /// so it supersedes nothing.
+    #[test]
+    fn generated_cash_row_ids_report_their_legacy_id() {
+        let csv = "\
+Dividends,Header,Data,Currency,Date,Amount,Description\n\
+Dividends,Data,Data,USD,2025-03-13,0.17,\"KNSL(US49714P1084) Cash Dividend USD 0.17 per Share (Ordinary Dividend)\"\n\
+Withholding Tax,Header,Data,Currency,Date,Amount,Description,Transaction ID\n\
+Withholding Tax,Data,Data,USD,2025-03-13,-0.03,\"KNSL(US49714P1084) Cash Dividend USD 0.17 per Share - US Tax\",T-42\n";
+
+        let parsed = parse_csv_statement(csv.as_bytes()).unwrap();
+        assert_eq!(parsed.transactions.len(), 2);
+        assert_eq!(
+            parsed.superseded_ids,
+            HashSet::from(["csv-Dividends-2025-03-13-0.17-USD".to_string()])
+        );
+        assert!(
+            !parsed
+                .superseded_ids
+                .contains(&parsed.transactions[0].transaction_id),
+            "the new id is never superseded by itself"
+        );
+    }
 
     fn fixture(name: &str) -> String {
         std::fs::read_to_string(format!(

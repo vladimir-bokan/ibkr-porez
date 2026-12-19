@@ -179,6 +179,35 @@ impl Storage {
         Ok((inserted, updated))
     }
 
+    /// Like [`Self::save_transactions`], but first drops the stored rows whose
+    /// id is in `superseded`. A re-imported CSV cash row has a new id and a new
+    /// symbol, so the merge cannot match it to the stored row. Without this
+    /// step the income would be stored twice. One write holds both steps.
+    ///
+    /// A replaced row is counted as updated, not inserted.
+    pub fn save_transactions_superseding(
+        &self,
+        new: &[Transaction],
+        superseded: &HashSet<String>,
+    ) -> Result<(usize, usize)> {
+        if superseded.is_empty() {
+            return self.save_transactions(new);
+        }
+
+        let mut existing = self.load_transactions();
+        let before = existing.len();
+        existing.retain(|t| !superseded.contains(&t.transaction_id));
+        let removed = before - existing.len();
+        if removed == 0 {
+            return self.save_transactions(new);
+        }
+
+        let (inserted, updated) = merge_transactions(&mut existing, new);
+        self.write_transactions(&existing)?;
+        let replaced = removed.min(inserted);
+        Ok((inserted - replaced, updated + replaced))
+    }
+
     /// Share splits parsed from statements, used by the FIFO engine to
     /// restate lots held across a split.
     #[must_use]
