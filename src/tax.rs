@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use anyhow::{Context, Result};
 use chrono::{Datelike, NaiveDate};
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, RoundingStrategy};
 use tracing::{debug, warn};
 
 use crate::models::{Currency, TaxReportEntry, Transaction, TransactionType};
@@ -38,6 +38,45 @@ const QTY_EPSILON: Decimal = Decimal::from_parts(1, 0, 0, false, 6);
 
 /// Decimal places IBKR reports share quantities to.
 const SHARE_DP: u32 = 4;
+
+/// Restates the held lots for a `num`-for-`den` split.
+///
+/// Quantities are multiplied before they are divided: a reverse split's ratio
+/// (1/15) has no exact decimal form, so one combined factor would leave 0.999...
+/// shares at 29.999...
+///
+/// IBKR rounds the whole position to `SHARE_DP` decimals, not each lot. So the
+/// position total is rounded once, and the lots share it. Each lot is cut down
+/// to `SHARE_DP` decimals, and the units still missing from the total go to the
+/// lots that lost the most. Rounding each lot alone can move the total: three
+/// lots of 2 shares at 1-for-15 give 3 x 0.1333 = 0.3999, not 0.4, and the sale
+/// of 0.4 then shows a phantom uncovered remainder.
+fn apply_split(inventory: &mut VecDeque<Lot>, num: Decimal, den: Decimal) {
+    let exact: Vec<Decimal> = inventory.iter().map(|l| l.quantity * num / den).collect();
+    let target = exact.iter().copied().sum::<Decimal>().round_dp(SHARE_DP);
+    let mut rounded: Vec<Decimal> = exact
+        .iter()
+        .map(|q| q.round_dp_with_strategy(SHARE_DP, RoundingStrategy::ToZero))
+        .collect();
+
+    let unit = Decimal::new(1, SHARE_DP);
+    let mut missing = target - rounded.iter().copied().sum::<Decimal>();
+    let mut by_loss: Vec<usize> = (0..exact.len()).collect();
+    // Stable, so equal losses go to the oldest lot first.
+    by_loss.sort_by(|&a, &b| (exact[b] - rounded[b]).cmp(&(exact[a] - rounded[a])));
+    for i in by_loss {
+        if missing < unit {
+            break;
+        }
+        rounded[i] += unit;
+        missing -= unit;
+    }
+
+    for (lot, quantity) in inventory.iter_mut().zip(rounded) {
+        lot.quantity = quantity;
+        lot.price = lot.price * den / num;
+    }
+}
 
 #[must_use]
 fn is_sell(t: &Transaction) -> bool {
@@ -136,17 +175,8 @@ impl<'a> TaxCalculator<'a> {
             // lots already held are adjusted: a trade dated on or after the
             // split is already quoted in post-split terms.
             while next_split < splits.len() && splits[next_split].date <= txn.date {
-                let (num, den) = (splits[next_split].numerator, splits[next_split].denominator);
-                for lot in &mut inventory {
-                    // Multiply before dividing: a reverse split's ratio (1/15)
-                    // has no exact decimal form, so folding it into a single
-                    // factor first would leave 0.999... shares at 29.999...
-                    // Then match IBKR's own 4-decimal share resolution, or the
-                    // repeating remainder shows up later as a phantom
-                    // fraction-of-a-share uncovered sale.
-                    lot.quantity = (lot.quantity * num / den).round_dp(SHARE_DP);
-                    lot.price = lot.price * den / num;
-                }
+                let split = splits[next_split];
+                apply_split(&mut inventory, split.numerator, split.denominator);
                 next_split += 1;
             }
 

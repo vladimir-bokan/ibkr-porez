@@ -565,6 +565,37 @@ fn reverse_split_shrinks_the_position() {
     assert_eq!(entries[0].purchase_price, dec!(30));
 }
 
+/// IBKR rounds the whole position after a reverse split, not each lot. Three
+/// lots of 2 shares at 1-for-15 are 0.4 shares, so a sale of 0.4 is covered.
+#[test]
+fn reverse_split_keeps_the_position_total_across_lots() {
+    let (_tmp, storage, cal) = setup_with_rates(&[
+        ("2025-01-08", "USD", "108.00"),
+        ("2025-01-09", "USD", "108.00"),
+        ("2025-01-10", "USD", "108.00"),
+        ("2025-03-03", "USD", "108.00"),
+    ]);
+    let nbs = nbs_offline(&storage, &cal);
+
+    let txns = vec![
+        make_trade("GSAT", "2025-01-08", dec!(2), dec!(2), Currency::USD),
+        make_trade("GSAT", "2025-01-09", dec!(2), dec!(2), Currency::USD),
+        make_trade("GSAT", "2025-01-10", dec!(2), dec!(2), Currency::USD),
+        make_trade("GSAT", "2025-03-03", dec!(-0.4), dec!(30), Currency::USD),
+    ];
+    let calc =
+        TaxCalculator::new(&nbs).with_splits(vec![split("GSAT", "2025-02-11", dec!(1), dec!(15))]);
+    let entries = calc.process_trades(&txns).unwrap();
+
+    assert!(calc.warnings().is_empty(), "{:?}", calc.warnings());
+    assert_eq!(entries.len(), 3);
+    assert_eq!(
+        entries.iter().map(|e| e.quantity).sum::<Decimal>(),
+        dec!(0.4)
+    );
+    assert!(entries.iter().all(|e| e.purchase_price == dec!(30)));
+}
+
 // ── commission allocation ────────────────────────────────────
 
 /// The commission rides inside the per-share price, so a lot consumed by
