@@ -231,9 +231,8 @@ pub fn generate_gains_report(
     period_end: NaiveDate,
     force: bool,
 ) -> Result<GainsReport> {
-    let mut transactions = storage.load_transactions();
-    TickerAliases::load_default().apply(&mut transactions);
-    let calc = TaxCalculator::with_force(nbs, force).with_splits(storage.load_splits());
+    let (transactions, splits) = TickerAliases::load_default().load_fifo_inputs(storage);
+    let calc = TaxCalculator::with_force(nbs, force).with_splits(splits);
     let all_entries = calc.process_trades(&transactions)?;
 
     let entries: Vec<TaxReportEntry> = all_entries

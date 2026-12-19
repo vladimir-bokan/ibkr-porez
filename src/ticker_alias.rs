@@ -7,9 +7,15 @@
 //! spurious uncovered-sale warnings and a zero cost basis.
 //!
 //! This module reads a user-maintained alias file and rewrites every
-//! transaction's symbol to its canonical form before the report pipeline runs,
-//! so old and new tickers share a single inventory. The same normalization also
-//! fixes dividend / withholding-tax matching in [`crate::report_income`].
+//! transaction's symbol to its canonical form before the FIFO engine runs, so
+//! old and new tickers share a single inventory. Splits are renamed the same
+//! way, so a split stored under the old ticker still restates those lots.
+//! Every FIFO caller loads through [`TickerAliases::load_fifo_inputs`], so a
+//! declaration and the statistics see the same inventory.
+//!
+//! PP-OPO income is not renamed. Withholding tax is matched by distribution,
+//! not by symbol, and an existing declaration under the old symbol must still
+//! match its income group.
 //!
 //! The file is a flat JSON object of `{"OLD": "NEW"}`, located at
 //! `<config_dir>/symbol_aliases.json`:
@@ -31,7 +37,9 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::config::config_dir;
+use crate::corporate_action::SplitEvent;
 use crate::models::Transaction;
+use crate::storage::Storage;
 
 const ALIAS_FILENAME: &str = "symbol_aliases.json";
 
@@ -113,15 +121,35 @@ impl TickerAliases {
     ///
     /// A no-op when no aliases are configured.
     pub fn apply(&self, transactions: &mut [Transaction]) {
-        if self.map.is_empty() {
-            return;
-        }
         for t in transactions {
-            if let Some(canon) = self.map.get(&t.symbol.trim().to_uppercase())
-                && *canon != t.symbol
-            {
-                t.symbol.clone_from(canon);
-            }
+            self.rename(&mut t.symbol);
+        }
+    }
+
+    /// Rewrite each split's `symbol` to its canonical form in place. The FIFO
+    /// engine matches a split to lots by exact symbol, so the split must carry
+    /// the same symbol as the renamed lots.
+    pub fn apply_to_splits(&self, splits: &mut [SplitEvent]) {
+        for s in splits {
+            self.rename(&mut s.symbol);
+        }
+    }
+
+    /// Stored transactions and splits, with these aliases applied to both.
+    #[must_use]
+    pub fn load_fifo_inputs(&self, storage: &Storage) -> (Vec<Transaction>, Vec<SplitEvent>) {
+        let mut transactions = storage.load_transactions();
+        let mut splits = storage.load_splits();
+        self.apply(&mut transactions);
+        self.apply_to_splits(&mut splits);
+        (transactions, splits)
+    }
+
+    fn rename(&self, symbol: &mut String) {
+        if let Some(canon) = self.map.get(&symbol.trim().to_uppercase())
+            && canon != symbol
+        {
+            symbol.clone_from(canon);
         }
     }
 }

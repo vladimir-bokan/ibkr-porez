@@ -565,6 +565,42 @@ fn reverse_split_shrinks_the_position() {
     assert_eq!(entries[0].purchase_price, dec!(30));
 }
 
+/// A split stored under the old ticker must restate the lots after they are
+/// renamed to the new ticker. Otherwise the pre-split purchase covers only a
+/// tenth of the post-split sale.
+#[test]
+fn split_under_an_aliased_ticker_restates_the_renamed_lots() {
+    use std::io::Write;
+
+    let (_tmp, storage, cal) = setup_with_rates(&[
+        ("2024-01-10", "USD", "100.00"),
+        ("2024-09-10", "USD", "100.00"),
+    ]);
+    let nbs = nbs_offline(&storage, &cal);
+    storage
+        .save_transactions(&[
+            make_trade("OLD", "2024-01-10", dec!(10), dec!(100), Currency::USD),
+            make_trade("NEW", "2024-09-10", dec!(-100), dec!(15), Currency::USD),
+        ])
+        .unwrap();
+    storage
+        .save_splits(&[split("OLD", "2024-06-10", dec!(10), dec!(1))])
+        .unwrap();
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(br#"{"OLD": "NEW"}"#).unwrap();
+    let aliases = ibkr_porez::ticker_alias::TickerAliases::load(file.path());
+
+    let (txns, splits) = aliases.load_fifo_inputs(&storage);
+    let calc = TaxCalculator::new(&nbs).with_splits(splits);
+    let entries = calc.process_trades(&txns).unwrap();
+
+    assert!(calc.warnings().is_empty(), "{:?}", calc.warnings());
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].ticker, "NEW");
+    assert_eq!(entries[0].quantity, dec!(100));
+    assert_eq!(entries[0].purchase_price, dec!(10));
+}
+
 /// IBKR rounds the whole position after a reverse split, not each lot. Three
 /// lots of 2 shares at 1-for-15 are 0.4 shares, so a sale of 0.4 is covered.
 #[test]

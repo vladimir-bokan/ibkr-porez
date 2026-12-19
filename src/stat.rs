@@ -8,6 +8,7 @@ use crate::models::{Currency, TaxReportEntry, Transaction, TransactionType};
 use crate::nbs::NBSClient;
 use crate::storage::Storage;
 use crate::tax::TaxCalculator;
+use crate::ticker_alias::TickerAliases;
 
 /// Aggregated row for the monthly breakdown table.
 pub struct AggregatedRow {
@@ -49,12 +50,24 @@ pub enum StatMode {
 pub struct ShowStatistics<'a> {
     storage: &'a Storage,
     nbs: &'a NBSClient<'a>,
+    aliases: TickerAliases,
 }
 
 impl<'a> ShowStatistics<'a> {
+    /// Uses the aliases in the config dir, as the gains declaration does.
     #[must_use]
     pub fn new(storage: &'a Storage, nbs: &'a NBSClient<'a>) -> Self {
-        Self { storage, nbs }
+        Self {
+            storage,
+            nbs,
+            aliases: TickerAliases::load_default(),
+        }
+    }
+
+    #[must_use]
+    pub fn with_aliases(mut self, aliases: TickerAliases) -> Self {
+        self.aliases = aliases;
+        self
     }
 
     pub fn generate(
@@ -63,7 +76,12 @@ impl<'a> ShowStatistics<'a> {
         ticker: Option<&str>,
         month: Option<&str>,
     ) -> Result<StatResult> {
-        let transactions = self.storage.load_transactions();
+        // The same inputs as the gains declaration. Without the aliases a sale
+        // under a new ticker has no lot and shows a zero cost basis here.
+        let (transactions, splits) = self.aliases.load_fifo_inputs(self.storage);
+        // The rows carry the canonical ticker, so an old ticker must find them.
+        let ticker = ticker.map(|t| self.aliases.canonical(t));
+        let ticker = ticker.as_deref();
         if transactions.is_empty() {
             return Ok(StatResult {
                 mode: StatMode::Empty(
@@ -72,7 +90,7 @@ impl<'a> ShowStatistics<'a> {
             });
         }
 
-        let tax_calc = TaxCalculator::new(self.nbs).with_splits(self.storage.load_splits());
+        let tax_calc = TaxCalculator::new(self.nbs).with_splits(splits);
         let sales_entries = tax_calc.process_trades(&transactions)?;
 
         let (parsed_year, parsed_month) = parse_month(month)?;
