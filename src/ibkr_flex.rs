@@ -292,6 +292,9 @@ fn is_slash_dated(s: &str) -> bool {
 }
 
 fn convert_trade(el: &XmlTrade) -> Option<Transaction> {
+    if el.asset_category.as_deref().is_some_and(|c| c != "STK") {
+        return None;
+    }
     let symbol = non_empty(el.symbol.as_ref())?;
     let currency_str = non_empty(el.currency.as_ref())?;
     let quantity_str = non_empty(el.quantity.as_ref())?;
@@ -441,6 +444,11 @@ struct XmlCashTransactions {
 
 #[derive(Debug, Deserialize)]
 struct XmlTrade {
+    /// `STK` for shares and ETFs; `CASH` is a currency conversion such as
+    /// `EUR.USD`, which is not a security sale. Absent when the query does not
+    /// select the column.
+    #[serde(rename = "@assetCategory")]
+    asset_category: Option<String>,
     #[serde(rename = "@symbol")]
     symbol: Option<String>,
     #[serde(rename = "@currency")]
@@ -555,6 +563,26 @@ mod tests {
         assert_eq!(parse_flex_report(xml).unwrap().len(), 1);
     }
 
+    /// A currency conversion is not a security trade; shares are kept.
+    #[test]
+    fn currency_conversion_is_not_a_trade() {
+        let xml = r#"<FlexQueryResponse>
+          <FlexStatements>
+            <FlexStatement>
+              <Trades>
+                <Trade assetCategory="CASH" symbol="EUR.USD" currency="USD" quantity="9999.77"
+                       tradePrice="1.12005" tradeDate="20261008" tradeID="T1" />
+                <Trade assetCategory="STK" symbol="AAPL" currency="USD" quantity="10"
+                       tradePrice="150.00" tradeDate="20261008" tradeID="T2" />
+              </Trades>
+            </FlexStatement>
+          </FlexStatements>
+        </FlexQueryResponse>"#;
+        let txns = parse_flex_report(xml).unwrap();
+        assert_eq!(txns.len(), 1);
+        assert_eq!(txns[0].symbol, "AAPL");
+    }
+
     #[test]
     fn is_slash_dated_only_matches_numeric_triples() {
         assert!(is_slash_dated("17/09/2026"));
@@ -580,6 +608,7 @@ mod tests {
     #[test]
     fn convert_trade_minimal() {
         let trade = XmlTrade {
+            asset_category: None,
             ibkr_commission: None,
             symbol: Some("AAPL".into()),
             currency: Some("USD".into()),
@@ -604,6 +633,7 @@ mod tests {
     #[test]
     fn convert_trade_folds_commission_into_price() {
         let mut trade = XmlTrade {
+            asset_category: None,
             ibkr_commission: Some("-1.00".into()),
             symbol: Some("AAPL".into()),
             currency: Some("USD".into()),
@@ -634,6 +664,7 @@ mod tests {
     #[test]
     fn convert_trade_without_commission_is_unchanged() {
         let trade = XmlTrade {
+            asset_category: None,
             ibkr_commission: None,
             symbol: Some("AAPL".into()),
             currency: Some("USD".into()),
@@ -656,6 +687,7 @@ mod tests {
     #[test]
     fn convert_trade_missing_symbol() {
         let trade = XmlTrade {
+            asset_category: None,
             ibkr_commission: None,
             symbol: None,
             currency: Some("USD".into()),
