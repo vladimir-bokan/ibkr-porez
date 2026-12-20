@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate, NaiveTime, Weekday};
 use rust_decimal::Decimal;
 use std::collections::{HashMap, HashSet};
 use std::io::BufRead;
@@ -298,21 +298,53 @@ fn parse_dividend_row(
     Some((txn, legacy_id))
 }
 
+/// Trade date of an Activity Statement `Date/Time` such as
+/// `"2024-07-28, 20:00:00"` (US Eastern).
+///
+/// IBKR's overnight session opens at 20:00 ET, and its fills belong to the
+/// next trading day: the Flex report dates a Sunday 20:00 fill Monday. Keeping
+/// the clock date would leave the CSV row unmatched by its Flex copy, and the
+/// trade would be stored twice.
 fn parse_csv_date(s: &str) -> Option<NaiveDate> {
-    let date_part = if let Some((d, _)) = s.split_once(',') {
-        d.trim()
-    } else if let Some((d, _)) = s.split_once(' ') {
-        d
-    } else {
-        s
-    };
-    NaiveDate::parse_from_str(date_part, "%Y-%m-%d").ok()
+    let (date_part, time_part) = s
+        .split_once(',')
+        .or_else(|| s.split_once(' '))
+        .map_or((s, ""), |(d, t)| (d.trim(), t.trim()));
+    let date = NaiveDate::parse_from_str(date_part, "%Y-%m-%d").ok()?;
+    let overnight = NaiveTime::parse_from_str(time_part, "%H:%M:%S")
+        .is_ok_and(|t| t >= NaiveTime::from_hms_opt(20, 0, 0).unwrap());
+    if !overnight {
+        return Some(date);
+    }
+    // ponytail: skips weekends only; a fill the evening before a US market
+    // holiday lands on the holiday. Use the holiday calendar if that matters.
+    let mut next = date.succ_opt()?;
+    while matches!(next.weekday(), Weekday::Sat | Weekday::Sun) {
+        next = next.succ_opt()?;
+    }
+    Some(next)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rust_decimal_macros::dec;
+
+    /// An overnight-session fill takes the next trading day, as Flex dates it.
+    #[test]
+    fn overnight_fill_takes_next_trading_day() {
+        let d = |s| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        // Sunday 20:00 ET fill: Flex says Monday.
+        assert_eq!(parse_csv_date("2024-07-28, 20:00:00"), Some(d("2024-07-29")));
+        assert_eq!(parse_csv_date("2024-11-17, 20:03:42"), Some(d("2024-11-18")));
+        // Regular session keeps its date.
+        assert_eq!(parse_csv_date("2024-07-29, 09:30:01"), Some(d("2024-07-29")));
+        assert_eq!(parse_csv_date("2024-07-29, 19:59:59"), Some(d("2024-07-29")));
+        // Friday evening rolls past the weekend.
+        assert_eq!(parse_csv_date("2024-07-26, 20:00:00"), Some(d("2024-07-29")));
+        // No time part.
+        assert_eq!(parse_csv_date("2024-07-28"), Some(d("2024-07-28")));
+    }
 
     /// A generated cash-row id reports the id the older scheme gave the same
     /// row, so the import can replace a stored copy. A broker id never changed,
