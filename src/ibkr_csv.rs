@@ -335,13 +335,28 @@ mod tests {
     fn overnight_fill_takes_next_trading_day() {
         let d = |s| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
         // Sunday 20:00 ET fill: Flex says Monday.
-        assert_eq!(parse_csv_date("2024-07-28, 20:00:00"), Some(d("2024-07-29")));
-        assert_eq!(parse_csv_date("2024-11-17, 20:03:42"), Some(d("2024-11-18")));
+        assert_eq!(
+            parse_csv_date("2024-07-28, 20:00:00"),
+            Some(d("2024-07-29"))
+        );
+        assert_eq!(
+            parse_csv_date("2024-11-17, 20:03:42"),
+            Some(d("2024-11-18"))
+        );
         // Regular session keeps its date.
-        assert_eq!(parse_csv_date("2024-07-29, 09:30:01"), Some(d("2024-07-29")));
-        assert_eq!(parse_csv_date("2024-07-29, 19:59:59"), Some(d("2024-07-29")));
+        assert_eq!(
+            parse_csv_date("2024-07-29, 09:30:01"),
+            Some(d("2024-07-29"))
+        );
+        assert_eq!(
+            parse_csv_date("2024-07-29, 19:59:59"),
+            Some(d("2024-07-29"))
+        );
         // Friday evening rolls past the weekend.
-        assert_eq!(parse_csv_date("2024-07-26, 20:00:00"), Some(d("2024-07-29")));
+        assert_eq!(
+            parse_csv_date("2024-07-26, 20:00:00"),
+            Some(d("2024-07-29"))
+        );
         // No time part.
         assert_eq!(parse_csv_date("2024-07-28"), Some(d("2024-07-28")));
     }
