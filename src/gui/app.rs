@@ -118,7 +118,8 @@ pub struct Summary {
     pub due_total: Decimal,
     pub due_count: usize,
     pub draft_count: usize,
-    /// Nearest filing deadline still open, with the form it belongs to.
+    /// Nearest filing deadline of a declaration not filed yet, with the form
+    /// it belongs to.
     pub next_due: Option<(NaiveDate, &'static str)>,
     pub year: i32,
     pub paid_total: Decimal,
@@ -154,7 +155,10 @@ impl Summary {
                 }
             }
 
-            if decl.status != DeclarationStatus::Finalized {
+            // Only a draft still has to be filed. A filed declaration that
+            // waits for assessment or payment is counted in `due_total`, and its
+            // old filing date must not hide the deadline of a draft.
+            if decl.status == DeclarationStatus::Draft {
                 let due = crate::due_date::next_working_day(decl.period_end, holidays);
                 if s.next_due.is_none_or(|(d, _)| due < d) {
                     s.next_due = Some((due, decl.display_type()));
