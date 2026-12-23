@@ -1048,3 +1048,62 @@ fn test_declaration_pay_marks_finalized() {
     assert_eq!(finalized[0].status, DeclarationStatus::Finalized);
     assert!(finalized[0].paid_at.is_some());
 }
+
+/// The statistics use the same aliases as the gains declaration. A sale under
+/// the new ticker is matched to the purchase under the old one, and a filter
+/// on the old ticker finds it.
+#[test]
+fn statistics_apply_ticker_aliases() {
+    use ibkr_porez::stat::{ShowStatistics, StatMode};
+    use ibkr_porez::ticker_alias::TickerAliases;
+    use std::io::Write;
+
+    let (_tmp, storage, cal) = setup_with_rates(&[
+        ("2024-01-10", "USD", "100.00"),
+        ("2024-09-10", "USD", "100.00"),
+    ]);
+    let nbs = nbs_offline(&storage, &cal);
+    storage
+        .save_transactions(&[
+            make_txn(
+                "b1",
+                TransactionType::Trade,
+                "OLD",
+                "2024-01-10",
+                dec!(10),
+                dec!(100),
+                dec!(-1000),
+                Currency::USD,
+                "",
+            ),
+            make_txn(
+                "s1",
+                TransactionType::Trade,
+                "NEW",
+                "2024-09-10",
+                dec!(-10),
+                dec!(150),
+                dec!(1500),
+                Currency::USD,
+                "",
+            ),
+        ])
+        .unwrap();
+    let mut file = tempfile::NamedTempFile::new().unwrap();
+    file.write_all(br#"{"OLD": "NEW"}"#).unwrap();
+
+    let result = ShowStatistics::new(&storage, &nbs)
+        .with_aliases(TickerAliases::load(file.path()))
+        .generate(None, Some("OLD"), None)
+        .unwrap();
+
+    let StatMode::Detailed {
+        rows, total_pnl, ..
+    } = result.mode
+    else {
+        panic!("expected the detailed view");
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].buy_price, dec!(100));
+    assert_eq!(total_pnl, dec!(50000));
+}

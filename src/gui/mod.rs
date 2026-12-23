@@ -1,5 +1,6 @@
 pub mod app;
 pub mod assessment_dialog;
+pub mod backfill_dialog;
 pub mod carryforward_dialog;
 pub mod config_dialog;
 pub mod delete_dialog;

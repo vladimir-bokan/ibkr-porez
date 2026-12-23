@@ -11,3 +11,6 @@ site/
 .vscode/
 .idea/
 .vscode/
+
+# Claude Design canvas: keep the .dc.html sources, not the 2 MB seeded page
+.design/ibkr-porez-dark-ui.html

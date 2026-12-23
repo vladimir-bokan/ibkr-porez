@@ -1,0 +1,145 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Ubuntu:wght@300;400;500;700&display=swap">
+  <style>
+    body { margin: 0; }
+    a { color: #55c7ba; text-decoration: none; }
+    a:hover { color: #85cb94; }
+    .app {
+      font-family: Ubuntu, "Ubuntu Light", system-ui, sans-serif;
+      font-size: 13px; line-height: 1.35; color: #e6e8ea; background: #101316;
+      -webkit-font-smoothing: antialiased;
+    }
+    .num { font-family: "Hack", ui-monospace, "DejaVu Sans Mono", monospace; font-variant-numeric: tabular-nums; }
+    .eyebrow { font-size: 10px; letter-spacing: 0.09em; text-transform: uppercase; color: #6f757d; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      height: 30px; padding: 0 12px; border-radius: 5px;
+      border: 1px solid #3f444b; background: #22262a;
+      color: #e6e8ea; font-size: 13px; font-family: inherit; cursor: pointer;
+    }
+    .btn-primary { background: #256a63; border-color: #55c7ba; color: #eafbf8; }
+    .badge { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 4px; font-size: 11px; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+    .kv { display: grid; grid-template-columns: 1fr auto; align-items: baseline; column-gap: 12px; height: 24px; }
+    .kv > span:first-child { font-size: 12px; color: #9a9fa6; }
+    .card { background: #191c20; border: 1px solid #2e3238; border-radius: 8px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+  </style>
+</helmet>
+
+<div class="app" style="width: 1100px; height: 700px; position: relative; overflow: hidden;">
+
+  <div style="position: absolute; inset: 0; background: #101316;"></div>
+  <div style="position: absolute; inset: 0; background: rgba(8, 10, 12, 0.72);"></div>
+
+  <!-- ── modal ──────────────────────────────────────────── -->
+  <div style="position: absolute; left: 140px; top: 50px; width: 820px; height: 600px; background: #16191d; border: 1px solid #3f444b; border-radius: 10px; display: flex; flex-direction: column; overflow: hidden;">
+
+    <!-- header -->
+    <div style="flex: none; padding: 16px 20px 14px; border-bottom: 1px solid #2e3238; background: #191c20; display: flex; flex-direction: column; gap: 10px;">
+      <div style="display: flex; align-items: center; gap: 9px;">
+        <span class="num" style="font-size: 17px; font-weight: 500;">#12</span>
+        <span class="badge" style="background: #1d2a2f; color: #7fb8c9;">PPDG-3R</span>
+        <span class="badge" style="background: #2a2216; color: #deb369;"><span class="dot" style="background: #deb369;"></span>Submitted</span>
+        <div style="flex-grow: 1;"></div>
+        <span class="num" style="font-size: 12px; color: #6f757d;">012-ppdg3r-2026Q2.xml</span>
+      </div>
+
+      <!-- timeline -->
+      <div style="display: flex; align-items: center; gap: 0;">
+        <div style="display: flex; flex-direction: column; gap: 2px;">
+          <span class="eyebrow" style="color: #85cb94;">Created</span>
+          <span class="num" style="font-size: 12px;">2026-07-02 06:14</span>
+        </div>
+        <span style="flex-grow: 1; height: 1px; background: #3d6646; margin: 0 14px; align-self: flex-end; margin-bottom: 8px;"></span>
+        <div style="display: flex; flex-direction: column; gap: 2px;">
+          <span class="eyebrow" style="color: #85cb94;">Submitted</span>
+          <span class="num" style="font-size: 12px;">2026-07-04 11:38</span>
+        </div>
+        <span style="flex-grow: 1; height: 1px; background: #2e3238; margin: 0 14px; align-self: flex-end; margin-bottom: 8px;"></span>
+        <div style="display: flex; flex-direction: column; gap: 2px;">
+          <span class="eyebrow" style="color: #deb369;">Due</span>
+          <span class="num" style="font-size: 12px; color: #deb369;">2026-09-17 &middot; in 12 days</span>
+        </div>
+        <span style="flex-grow: 1; height: 1px; background: #2e3238; margin: 0 14px; align-self: flex-end; margin-bottom: 8px;"></span>
+        <div style="display: flex; flex-direction: column; gap: 2px;">
+          <span class="eyebrow">Paid</span>
+          <span class="num" style="font-size: 12px; color: #6f757d;">&mdash;</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- body -->
+    <div style="flex-grow: 1; min-height: 0; overflow: hidden; padding: 16px 20px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-content: start;">
+
+      <!-- tax calculation -->
+      <div class="card" style="grid-column: span 2; gap: 0;">
+        <span class="eyebrow" style="margin-bottom: 8px;">Tax calculation &middot; 2026-04-01 to 2026-06-30</span>
+        <div class="kv"><span>Gross income</span><span class="num">1&#8201;842&#8201;500.00 RSD</span></div>
+        <div class="kv"><span>Realized capital gain</span><span class="num">736&#8201;600.00 RSD</span></div>
+        <div class="kv"><span>Loss carried forward from 2025</span><span class="num" style="color: #85cb94;">&minus;0.00 RSD</span></div>
+        <div class="kv"><span>Tax base</span><span class="num">736&#8201;600.00 RSD</span></div>
+        <div class="kv"><span>Foreign tax paid</span><span class="num">0.00 RSD</span></div>
+        <div style="height: 1px; background: #2e3238; margin: 8px 0;"></div>
+        <div class="kv" style="height: 28px;">
+          <span style="color: #e6e8ea; font-size: 13px;">Tax due <span style="color: #6f757d; font-size: 12px;">&mdash; 15% of base</span></span>
+          <span class="num" style="font-size: 16px; color: #deb369;">73&#8201;660.00 RSD</span>
+        </div>
+      </div>
+
+      <!-- entries -->
+      <div class="card">
+        <span class="eyebrow">Report entries</span>
+        <div class="kv"><span>Sales included</span><span class="num">14</span></div>
+        <div class="kv"><span>Tickers</span><span class="num">AAPL, MSFT, VOO, +4</span></div>
+        <div class="kv"><span>Cost basis method</span><span style="font-size: 12px;">FIFO</span></div>
+        <div style="height: 1px; background: #2e3238; margin: 4px 0;"></div>
+        <a href="#" style="font-size: 12px;">Show the 14 matched lots &rarr;</a>
+      </div>
+
+      <!-- files -->
+      <div class="card">
+        <span class="eyebrow">Files</span>
+        <div style="display: flex; align-items: center; gap: 8px; height: 24px;">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style="flex: none;" aria-hidden="true">
+            <path d="M8 1.5H3.5v11h7V4l-2.5-2.5z" stroke="#9a9fa6" stroke-width="1.2" stroke-linejoin="round"></path>
+            <path d="M8 1.5V4h2.5" stroke="#9a9fa6" stroke-width="1.2" stroke-linejoin="round"></path>
+          </svg>
+          <span class="num" style="font-size: 12px; flex-grow: 1;">012-ppdg3r-2026Q2.xml</span>
+          <a href="#" style="font-size: 12px;">Open</a>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; height: 24px;">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" style="flex: none;" aria-hidden="true">
+            <path d="M8 1.5H3.5v11h7V4l-2.5-2.5z" stroke="#9a9fa6" stroke-width="1.2" stroke-linejoin="round"></path>
+            <path d="M8 1.5V4h2.5" stroke="#9a9fa6" stroke-width="1.2" stroke-linejoin="round"></path>
+          </svg>
+          <span class="num" style="font-size: 12px; flex-grow: 1;">resenje-2026Q2.pdf</span>
+          <a href="#" style="font-size: 12px;">Open</a>
+        </div>
+        <div style="height: 1px; background: #2e3238; margin: 4px 0;"></div>
+        <a href="#" style="font-size: 12px;">Attach a file &rarr;</a>
+      </div>
+
+    </div>
+
+    <!-- footer -->
+    <div style="flex: none; height: 56px; display: flex; align-items: center; gap: 10px; padding: 0 20px; border-top: 1px solid #2e3238; background: #191c20;">
+      <button class="btn" type="button">Copy raw JSON</button>
+      <button class="btn" type="button">Re-export XML</button>
+      <div style="flex-grow: 1;"></div>
+      <button class="btn" type="button" style="color: #deb369; border-color: #745928;">Mark paid</button>
+      <button class="btn btn-primary" type="button">Close</button>
+    </div>
+
+  </div>
+</div>
+</x-dc>
+</body>
+</html>
