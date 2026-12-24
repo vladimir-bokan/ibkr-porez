@@ -1544,3 +1544,39 @@ fn desktop_notification_stays_on_the_ui_thread() {
         );
     }
 }
+
+/// Only a draft still has to be filed. An old declaration that was filed and
+/// now waits for assessment or payment must not hide the deadline of a draft.
+#[test]
+fn next_filing_deadline_counts_only_drafts() {
+    use ibkr_porez::due_date::next_working_day;
+    use ibkr_porez::gui::app::Summary;
+    use ibkr_porez::holidays::HolidayCalendar;
+
+    let mut cal = HolidayCalendar::empty();
+    cal.set_fallback(true);
+    let d = |m, day| NaiveDate::from_ymd_opt(2024, m, day).unwrap();
+    let with_end = |mut decl: Declaration, end| {
+        decl.period_end = end;
+        decl
+    };
+    let filed = vec![
+        with_end(
+            make_typed_decl("1", DeclarationType::Ppdg3r, DeclarationStatus::Pending),
+            d(6, 30),
+        ),
+        with_end(make_decl("2", DeclarationStatus::Submitted), d(7, 1)),
+    ];
+
+    let summary = Summary::compute(&filed, &cal, d(12, 10));
+    assert_eq!(summary.next_due, None, "nothing is left to file");
+    assert_eq!(summary.due_count, 2, "both still count as awaiting payment");
+
+    let mut all = filed;
+    all.push(with_end(make_decl("3", DeclarationStatus::Draft), d(12, 2)));
+    let summary = Summary::compute(&all, &cal, d(12, 10));
+    assert_eq!(
+        summary.next_due.map(|(date, _)| date),
+        Some(next_working_day(d(12, 2), &cal))
+    );
+}
